@@ -667,3 +667,198 @@ Two rules keep that safe: the waiter accepts a reply only if `gotId` is the id i
 (the restore, which asks by serial, uses `SF_WAIT_ANY` and owns the bus exclusively), and the
 web handlers that use the slot answer 409 while a soak or probe is running.
 
+
+## A password the page cannot show (v4.5)
+
+`GET /api/config` never returns a password, so every password box on the dashboard is empty
+when the page loads. Until 4.5 the save handlers stored whatever the box held. The result for
+MQTT was a fault with a long fuse: "Save MQTT" after changing the prefix (or nothing) stored
+an empty password; the session already running carried on; and the next reconnect — whenever
+the broker or the WiFi next blinked — was refused with rc 4 every 30 s for ever. Seen from
+outside, "it keeps losing the connection and the password field is empty", where the empty
+field was by design and the lost connection would have healed by itself had the password
+still been there.
+
+The rule now, for both `/api/config/mqtt` and `/api/config/wifi`: **a blank password means
+"the one you have"**. It is removed only by something that says so — a blank username (MQTT),
+a different network name (WiFi), or `"clearPass":true`. `/api/mqtt/test` follows the same rule
+for the stored username, because a test that fails on a working configuration is what sends
+people to retype the password in the first place. `/api/config/settings` is different on
+purpose: there a field changes only if it is sent, so an explicit `"mqPass":""` is a clear.
+The page is told *whether* a password is stored (`mqPassSet`, `wifiPassSet`) and says so in
+the box.
+
+### The connection history
+
+The reason for a drop used to go to a serial port nobody had attached. `connLog` (mqtt.cpp)
+is a 24-row ring of what the link did — WiFi up/down, broker session up/lost/failed/closed,
+a restart, and every save of the MQTT settings with the client address and what happened to
+the password — written by `taskNetwork` (the only task that sees those transitions, since it
+alone owns the client) and by the settings handlers on `taskWeb`, under a spinlock.
+
+- It lives in **RTC no-init memory** behind a magic number: it survives any restart that is
+  not a power cut, which matters because a drop followed by a watchdog restart is exactly the
+  case worth reading afterwards.
+- **Repeated connect failures fold into one row** with a count. A broker that is down is
+  retried every 30 s; unfolded, twelve minutes of retries would push the drop that started
+  them out of the ring. The newest `mqtt-lost` is also kept outside the ring.
+- **Rows filed before the clock is set are dated afterwards** (now, less the uptime
+  difference), because the rows at boot — the restart, WiFi coming up — are filed before NTP
+  answers.
+- The WiFi disconnect reason is taken from the stack's event, and only the **first** one after
+  a join: the stack goes on to report "no AP found" for every failed rejoin after it.
+- `mqtt-lost` with rc −10 is the gateway's own code for "WiFi went under it". If the TCP
+  connection then outlives the outage, the next row says the session survived rather than
+  leaving a drop with no reconnect after it.
+
+## A broadcast nobody answers: the home check (v4.6)
+
+Quiet Time blanks the wall with `m*h`. That is a real reference run on every module (seek the
+Hall edge, step the offset to flap 0), but it is one unacknowledged frame, and three things
+made a miss permanent:
+
+- a module that is **moving** does not read the bus. Its 128-byte ring fills with the other
+  modules' frames, overflows, and the frame that was cut is discarded — on a wall being
+  updated at the same instant (a clock ticking over on the minute, which is exactly when a
+  schedule fires) that frame can be the home;
+- the gateway **tracked** the home as done for everyone, so nothing downstream disagreed;
+- `rs485Send` **suppresses homes while quiet is on**, so neither the gateway nor an operator
+  pressing Home All could correct it until morning.
+
+So `sfSetQuietTime` arms a check, and `sfHomeCheckTick` (modules.cpp, called from the
+`taskRS485` loop) runs it as a trickle: after `HOMECHK_SETTLE_MS` it snapshots the provisioned
+ids and sends one frame per `HOMECHK_GAP_MS` — a `Q` to a module that has not been asked, a
+second `Q` to one that has not answered, or `m<id>h` to one that answered with anything other
+than `curIndex 0`. The slots (`hcSlot[255]`, 2 KB) belong to `taskRS485` alone: the tick that
+sends and the parser that hears the reply are the same task, so there is no lock. Other tasks
+only post "arm" or "cancel" under a spinlock — the last request wins, so on/off/on ends armed
+and a check never outlives the Quiet Time that asked for it.
+
+Decisions worth keeping:
+
+- **Ask, do not repeat.** Sending the broadcast twice would have been two lines of code, and
+  would have spun every reel that heard the first one through a second full turn, every night.
+- **A silent module is never homed.** No answer is not evidence of a wrong position.
+- **Late answers count, stale ones do not.** A busy module answers every queued `Q` in a row
+  when it is done. A slot keeps waiting through its re-asks, so the late answer is used; but
+  once a second home has gone out the slot ignores replies until the reel has had time to
+  finish, or the answer to an earlier ask would home it a third time for a position it has
+  already left.
+- **The pass through Quiet Time is the calling task, not a flag** (`rs485SendThroughQuiet`),
+  so a display frame another task sends in the same instant is still suppressed.
+- **Any bus hold ends the check, and it is not resumed.** After a hold an operator may have
+  moved reels on purpose — calibration moves are allowed while quiet — and "not on flap 0"
+  would no longer mean "missed the home".
+
+## Whose fault was the drop: link evidence (v4.6)
+
+A field history from 4.5 showed the same outage over and over: `mqtt-lost` rc −4, then exactly
+seven `mqtt-failed` rc −2, then a reconnect 3 min 30 s after the drop was noticed — every
+6 h 40 min or so, with WiFi associated throughout at −52 dBm and no login ever refused. Two
+causes fit, and the history could not tell them apart: the broker's machine was away, or the
+gateway's link was associated and passing nothing. The one time the outage ran long enough
+for the old five-failures-and-no-web-traffic rule to rejoin WiFi, the broker connected on the
+next try — suggestive, not proof.
+
+So a failed connect that never reached a broker (rc −2 / −4) now asks a third party.
+`linkPingRouter()` (mqtt.cpp) sends one ICMP echo to the default gateway through `esp_ping`,
+a second if the first went unanswered, and the result is filed in the row (`gwOk`, `gwNo`,
+`webIdle`, `CLNK_*`); folded rows add up, so a row reads "the router answered 7 of 7".
+
+- **The router answers** → the link is fine; the fault is the broker's side. No rejoin — and
+  the old blind rule no longer fires in that case either, because it now has evidence against.
+- **The router is silent at two attempts running** → rejoin WiFi (`CEV_REJOIN`), then dial
+  the broker the moment the station is back (`mqttRetryMs` is made stale on WiFi up; before,
+  the wait for the next 30 s mark was the longest part of the outage).
+- **Silence only counts from a router known to speak.** `gwBase` is set by a ping at WiFi up
+  and at any later answer; without it the row is marked `CLNK_NOBASE` and nothing is done.
+  Some routers do not answer ICMP, and for those this would otherwise be the old bug again:
+  the whole gateway leaving the network every time the broker went away.
+- **A rejoin that did not help is not repeated freely**: once at once, a second only after
+  5 minutes, then every 30, reset when a broker session comes up.
+
+The probe blocks `taskNetwork` for about 0.2 s when the router answers and 1.6 s when it does
+not, once per failed attempt — next to a 5 s connect timeout that was already there. Its
+callback state is static: `esp_ping` reports from its own task, and a callback can still be
+on its way when the caller has stopped waiting.
+
+`ConnEvent` grew by four bytes for this. The store is the same RTC variable at the same
+address, so `connLogInit()` recognises the 4.5 magic, copies the old store aside and rebuilds
+it in the new shape rather than discarding it: the rows from before the update are what the
+rows after it get compared with.
+
+### The dictionary arrives after the page
+
+The same screenshot was half English on a German dashboard, although every string had a
+translation. The dictionary is fetched after the page loads; anything composed with `t()`
+before it arrives is built in English, and the DOM walk that runs afterwards only rescues text
+nodes that are exactly one key — "Broker connect failed ×10" and "Last drop: …" are not. The
+loader now fires `sf-lang` when the dictionary is in, and the panes built from `t()` render
+again. Reasons the gateway used to send as English text (the channel, why it restarted, why a
+session was closed) are now built in the page from the row's code.
+
+## The bus rate is a procedure, not a setting (v4.7)
+
+Module firmware v37 lets a v5 board run the bus at up to 115200 baud. `cfg.rs485Baud` used
+to be a number handed to `Serial.begin()`; it is now the rate the *wall* runs at, and
+changing it means taking every module along (busrate.cpp, which follows the module
+firmware's `tools/busrate.py` step for step).
+
+What the modules guarantee, and everything below leans on:
+
+- a new rate is on trial for 10 s, confirmed and saved by the first frame *for that module*
+  at the new rate, otherwise undone;
+- a module away from 9600 that hears 2 s of nothing but another rate drops to 9600;
+- the bootloader only ever talks at 9600.
+
+**The switch** (`brSwitch`): wait for the reels (`lastMotionMs`, stamped in `rs485Send`),
+`m*B<rate>` checksummed at the old rate, `busUartSet()`, `m*v999` — a broadcast whose range
+excludes every id, so nobody answers and everybody is confirmed — then `m<id>B` to each
+module. One that did not answer is visited 10.5 s later where it must be by then (the old
+rate, or 9600), told the rate, and asked again at the new one. That second ask is also the
+clean line that keeps the modules already switched from counting toward their own two
+seconds. **Recovery** (`brRecover`) is four seconds of `m*v999` at 9600, unlogged: every
+module hears either a frame or framing errors, and ends at 9600 either way.
+
+**Who may follow** (`brBlocker`): every module in the registry must be a v5 board on v37 or
+later. The supervisor (`busRateTick`, on `taskNetwork`) re-asks every two seconds and
+distinguishes two kinds of blocker:
+
+- one that never will follow (a v4 board, older firmware) → recovery, and the setting goes
+  back to 9600;
+- one that cannot be judged yet (unprovisioned, version or board unread) → the wall is
+  *parked* at 9600 with the setting kept, and switched back when the blocker is gone.
+
+Parking is also how a blank module joins a fast wall. It advertises at 9600, which a gateway
+at 115200 never hears, so on an idle fast wall the gateway listens at 9600 for 16 s every
+ten minutes (`brListen`). Listening changes nothing on the bus; `busRateBeforeTx()` — called
+inside `rs485Send` with the transmit lock held — puts the UART back before any frame can go
+out at the listening rate.
+
+**The start-up check** (`brCheck`) asks the modules that confirmed the rate at the last
+switch (`cfg.busOkMap`, a bit per id in NVS). Only those: a module that was missing then, or
+has died since, must not send the wall through a recovery at every boot. A power-on gets a
+minute before silence is believed, because a wall that has just been switched on is homing.
+
+**The module firmware update** enters at the wall's rate, talks to the bootloaders at 9600,
+looks for each restarted module at the wall's rate first (it comes back at its saved rate)
+and then at 9600 (an image older than v37 knows no other), and always ends with recovery
+and the switch back: by then the modules that stayed in their firmware have heard a minute
+of 9600 and dropped to it, so the wall is at two rates.
+
+Two things the first runs on a real wall taught:
+
+- **Drain the receiver at the moment of the rate change, not later.** The first version set
+  a flag and let the bus task empty the UART buffer on its next pass. That pass came a few
+  milliseconds after the next frame had gone out, and threw away the head of its reply: the
+  first module asked after every rate change "did not answer", and one reply arrived without
+  its checksum prefix and was parsed as a plain frame. `busUartSet()` now drains under the
+  transmit lock; the bus task only forgets its half-collected line, and checks for that
+  request before each byte it reads.
+- **Leave 20 ms before each frame of the procedure**, as the reference does. A module that
+  has just changed rate, or just written the new rate to EEPROM, needs it.
+
+Timing that used to assume 9600 now asks: `busSlotMs()` is the module's own broadcast-slot
+formula (`v` 40 + 60 × 9600/rate, `A` 130 + 570 × 9600/rate), `busWireMs()` the time a frame
+is on the wire. The direct-reply timeouts are upper bounds chosen for 9600 and were left
+alone: at a faster rate they are merely generous.

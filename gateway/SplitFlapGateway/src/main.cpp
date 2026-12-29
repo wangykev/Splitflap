@@ -101,6 +101,7 @@ void setup() {
   sfModulesLoad();
 
   // 4. RS485
+  busRateInit();    // the stored bus rate, validated: the UART opens at the rate the wall was left at
   rs485Begin();
 
   // 5. WiFi - MUST be initialised here on the main Arduino task.
@@ -110,6 +111,7 @@ void setup() {
   // is configured but the station fails to connect, the network task brings the
   // fallback AP up after a grace period (and drops it again once the station
   // connects), so a working WiFi link never leaves the AP running.
+  connLogInit();   // before the first WiFi.begin(): it listens for the disconnect reason
   WiFi.mode(WIFI_STA);
   // Modem sleep OFF. The Arduino default dozes the radio between DTIM beacons, so every packet
   // sent TO the gateway waits at the access point for the next one -- 100-300 ms on a typical

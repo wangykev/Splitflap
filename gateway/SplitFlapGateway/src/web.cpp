@@ -272,8 +272,12 @@ static void handleApiSend() {
   { char cd[MSG_MAX_BYTES]; snprintf(cd, sizeof(cd), "send %s", d);
     ringPushCommand('R', cd); }   // one 'REST' row, then the TX frame below
   rs485Send(outBuf, outLen, raw);
-  char resp[64];
-  snprintf(resp, sizeof(resp), "{\"ok\":true,\"bytes\":%zu,\"raw\":%s}", outLen, raw ? "true" : "false");
+  // `rate` is the rate the UART was at, which is the rate the frame went out at. This
+  // endpoint never changes it: a raw m*B... leaves the gateway where it is, and the modules
+  // come back by themselves when their ten-second trial runs out (busrate.h).
+  char resp[96];
+  snprintf(resp, sizeof(resp), "{\"ok\":true,\"bytes\":%zu,\"raw\":%s,\"rate\":%lu}",
+           outLen, raw ? "true" : "false", (unsigned long)busUartRate());
   server.send(200, "application/json", resp);
 }
 
@@ -390,14 +394,15 @@ static void handleApiModules() {
     char flapBuf[8] = {0};
     if (m.flapChar && isFlapByte((uint8_t)m.flapChar))
       flapShownToJson((uint8_t)m.flapChar, flapBuf, sizeof(flapBuf));
-    char obj[288];
+    char obj[312];
     int on = snprintf(obj, sizeof(obj),
       "%s{\"id\":%d,\"sn\":\"%s\",\"provisioned\":%s,\"acked\":%s,\"flapIndex\":%d,"
-      "\"flapChar\":\"%s\",\"fwVersion\":\"%s\",\"board\":%u,\"lastSeen\":%lu,"
+      "\"flapChar\":\"%s\",\"fwVersion\":\"%s\",\"board\":%u,\"busRate\":%lu,\"lastSeen\":%lu,"
       "\"lastSeenEpoch\":%lu,\"dupSuspect\":%s}",
       emitted ? "," : "", (int)m.id, m.serialNum, m.provisioned ? "true" : "false",
       m.acked ? "true" : "false",
-      m.flapIndex, flapBuf, m.fwVersion, (unsigned)m.board, m.lastSeen, m.lastSeenEpoch,
+      m.flapIndex, flapBuf, m.fwVersion, (unsigned)m.board, (unsigned long)m.busRate,
+      m.lastSeen, m.lastSeenEpoch,
       m.dupSuspect ? "true" : "false");
     if (on < 0) on = 0;
     if (on > (int)sizeof(obj) - 1) on = (int)sizeof(obj) - 1;   // snprintf truncated
@@ -903,6 +908,13 @@ static void handleApiProvision() {
   const char* sn = doc["sn"] | "";
   int newId = doc["id"] | -1;
   if (!sn[0] || newId < 0) { sendJsonError(400, "sn and id required"); return; }
+  // A module that is not provisioned listens at 9600 and nowhere else (busrate.h). The
+  // supervisor brings a fast wall there as soon as it knows of one; until it has, say so
+  // rather than send an assignment the module cannot hear.
+  if (busUartRate() != 9600 || busRateBusy()) {
+    sendJsonError(409, "the bus is being brought to 9600 for the new module -- try again in a few seconds");
+    return;
+  }
   busHold("provisioning", BUS_BUSY, 15000);   // the module restarts; keep content off it meanwhile
   sfProvision(sn, newId);
   server.send(200, "application/json", "{\"ok\":true}");
@@ -1382,7 +1394,7 @@ static void handleApiStatus() {
                if (b) snprintf(bssid, sizeof(bssid), "%02x:%02x:%02x:%02x:%02x:%02x", b[0],b[1],b[2],b[3],b[4],b[5]); }
   char out[1400];
   snprintf(out, sizeof(out),
-    "{\"uptime\":%lu,\"rx\":%lu,\"tx\":%lu,\"baud\":%lu,"
+    "{\"uptime\":%lu,\"rx\":%lu,\"tx\":%lu,\"baud\":%lu,\"busRate\":%lu,\"uartRate\":%lu,\"rateParked\":%s,"
     "\"rssi\":%d,\"channel\":%d,\"bssid\":\"%s\",\"ps\":%d,"
     "\"wifi\":%s,\"ip\":\"%d.%d.%d.%d\",\"apip\":\"%d.%d.%d.%d\","
     "\"heap\":%u,\"minheap\":%u,\"psram\":{\"size\":%u,\"free\":%u},"
@@ -1393,6 +1405,7 @@ static void handleApiStatus() {
     "\"bus\":{\"rejects\":%lu,\"dropped\":%lu,\"dropBytes\":%lu,\"maxLen\":%lu,"
     "\"crcOk\":%lu,\"crcFail\":%lu,\"lock\":%s}}",
     millis()/1000, rxCount, txCount, cfg.rs485Baud,
+    cfg.rs485Baud, (unsigned long)busUartRate(), gBusRate.parked ? "true" : "false",
     staUp ? (int)WiFi.RSSI() : 0, staUp ? (int)WiFi.channel() : 0, bssid, (int)psMode,
     staUp?"true":"false",
     lip[0],lip[1],lip[2],lip[3],
@@ -1422,7 +1435,12 @@ static void handleApiConfigGet() {
   doc["mqPort"]   = cfg.mqttPort;
   doc["mqUser"]   = cfg.mqttUser;
   doc["mqPfx"]    = cfg.mqttPrefix;
+  // v4.5: WHETHER a password is stored, never what it is. The form's password box is always
+  // empty on load, and with nothing to say so an empty box read as "the gateway lost it".
+  doc["mqPassSet"]   = (cfg.mqttPass[0] != 0);
+  doc["wifiPassSet"] = (cfg.wifiPass[0] != 0);
   doc["baud"]     = cfg.rs485Baud;
+  doc["busRate"]  = cfg.rs485Baud;      // v4.7: the same number under the name it now deserves
   doc["dataBits"] = cfg.rs485DataBits;
   doc["parity"]   = cfg.rs485Parity;
   doc["stopBits"] = cfg.rs485StopBits;
@@ -1437,9 +1455,27 @@ static void handleApiConfigGet() {
   doc["restoreDelay"]   = cfg.restoreDelaySec;
   doc["stepMs"]         = cfg.stepMs;             // v3.13: the companion's default step_ms
   doc["mdnsName"]       = otaMdnsName();          // v4.2: http://<mdnsName>.local
-  char out[880];   // headroom for "version" + JSON-escaped SSID/TZ strings
+  char out[960];   // headroom for "version" + JSON-escaped SSID/TZ strings
   serializeJson(doc, out, sizeof(out));
   server.send(200, "application/json", out);
+}
+
+// What a save did to the stored MQTT password, in one word (the CSET_* flags, mqtt.h).
+static const char* mqttPassWord(uint8_t fl) {
+  if (fl & CSET_PASS_CHANGED) return "changed";
+  if (fl & CSET_PASS_CLEARED) return "cleared";
+  if (fl & CSET_PASS_KEPT)    return "kept";
+  return cfg.mqttPass[0] ? "unchanged" : "none";
+}
+// Every save of the MQTT settings goes in the connection history and on the serial log,
+// with who sent it and what happened to the password: if a stored password ever goes
+// missing again, this row says when, and from which address.
+static void mqttSettingsNote(uint8_t fl) {
+  const IPAddress ip = server.client().remoteIP();
+  connLogAdd(CEV_SETTINGS, 0, (uint32_t)ip, fl);
+  printf("[CFG] MQTT settings saved by %s: broker %s:%d user '%s' prefix %s, password %s\n",
+         ip.toString().c_str(), cfg.mqttHost, cfg.mqttPort, cfg.mqttUser, cfg.mqttPrefix,
+         mqttPassWord(fl));
 }
 
 // POST /api/config/wifi
@@ -1450,11 +1486,23 @@ static void handleApiConfigWifi() {
   if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
     sendJsonError(400, "Bad JSON"); return;
   }
-  strlcpy(cfg.wifiSSID, doc["ssid"] | "", sizeof(cfg.wifiSSID));
-  strlcpy(cfg.wifiPass, doc["pass"] | "", sizeof(cfg.wifiPass));
+  // The same trap as the MQTT form (see handleApiConfigMqtt): the password box is empty on
+  // load, so "Save WiFi" without retyping it stored an empty password and took the gateway
+  // off the network. A blank password for the SAME network now keeps the stored one. A
+  // different network name with a blank password is an open network, as before; and
+  // "clearPass":true makes the same network open.
+  const char* newSsid = doc["ssid"] | "";
+  const char* newPass = doc["pass"] | "";
+  const bool  keep    = !newPass[0] && !(doc["clearPass"] | false) &&
+                        cfg.wifiPass[0] && strcmp(cfg.wifiSSID, newSsid) == 0;
+  if (!keep) strlcpy(cfg.wifiPass, newPass, sizeof(cfg.wifiPass));
+  strlcpy(cfg.wifiSSID, newSsid, sizeof(cfg.wifiSSID));
   saveConfig();
-  DBG("[CFG] WiFi SSID set to '%s'\n", cfg.wifiSSID);
-  server.send(200, "application/json", "{\"ok\":true}");
+  printf("[CFG] WiFi set to '%s' by %s (password %s)\n", cfg.wifiSSID,
+         server.client().remoteIP().toString().c_str(),
+         keep ? "kept" : (cfg.wifiPass[0] ? "set" : "none"));
+  server.send(200, "application/json",
+              keep ? "{\"ok\":true,\"password\":\"kept\"}" : "{\"ok\":true}");
   delay(100);
   WiFi.disconnect();
 }
@@ -1467,14 +1515,44 @@ static void handleApiConfigMqtt() {
   if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
     sendJsonError(400, "Bad JSON"); return;
   }
-  strlcpy(cfg.mqttHost,   doc["host"]   | "", sizeof(cfg.mqttHost));
-  cfg.mqttPort          = doc["port"]   | DEFAULT_MQTT_PORT;
-  strlcpy(cfg.mqttUser,   doc["user"]   | "", sizeof(cfg.mqttUser));
-  strlcpy(cfg.mqttPass,   doc["pass"]   | "", sizeof(cfg.mqttPass));
-  strlcpy(cfg.mqttPrefix, doc["prefix"] | DEFAULT_MQTT_PREFIX, sizeof(cfg.mqttPrefix));
+  // THE PASSWORD. GET /api/config never returns it, so the dashboard's password box is empty
+  // every time the page loads -- and this handler used to store whatever the box held. So
+  // "Save MQTT" after changing anything else (or nothing) replaced the stored password with
+  // an empty one: the session in progress carried on, and the next reconnect -- hours or
+  // days later, whenever the broker or the WiFi next blinked -- was refused for ever with
+  // "bad credentials". From outside: "it keeps losing the connection, and the password
+  // field is empty when I look". Both true, and neither the cause.
+  //
+  // A blank (or absent) password now means "leave the stored one alone". It is removed
+  // when the username is blank too (no authentication), or on an explicit "clearPass":true
+  // (a broker that takes a username with no password).
+  const char* newHost = doc["host"]   | "";
+  const int   newPort = doc["port"]   | DEFAULT_MQTT_PORT;
+  const char* newUser = doc["user"]   | "";
+  const char* newPass = doc["pass"]   | "";
+  const char* newPfx  = doc["prefix"] | DEFAULT_MQTT_PREFIX;
+  uint8_t fl = 0;
+  if (strcmp(cfg.mqttHost, newHost) || cfg.mqttPort != newPort) fl |= CSET_HOST;
+  if (strcmp(cfg.mqttUser, newUser))                             fl |= CSET_USER;
+  if (strcmp(cfg.mqttPrefix, newPfx))                            fl |= CSET_PREFIX;
+  if (newPass[0]) {
+    if (strcmp(cfg.mqttPass, newPass)) fl |= CSET_PASS_CHANGED;
+    strlcpy(cfg.mqttPass, newPass, sizeof(cfg.mqttPass));
+  } else if (!newUser[0] || (doc["clearPass"] | false)) {
+    if (cfg.mqttPass[0]) fl |= CSET_PASS_CLEARED;
+    cfg.mqttPass[0] = 0;
+  } else if (cfg.mqttPass[0]) {
+    fl |= CSET_PASS_KEPT;
+  }
+  strlcpy(cfg.mqttHost,   newHost, sizeof(cfg.mqttHost));
+  cfg.mqttPort = newPort;
+  strlcpy(cfg.mqttUser,   newUser, sizeof(cfg.mqttUser));
+  strlcpy(cfg.mqttPrefix, newPfx,  sizeof(cfg.mqttPrefix));
   saveConfig();
-  DBG("[CFG] MQTT broker set to %s:%d  prefix=%s\n", cfg.mqttHost, cfg.mqttPort, cfg.mqttPrefix);
-  server.send(200, "application/json", "{\"ok\":true}");
+  mqttSettingsNote(fl);
+  char resp[64];
+  snprintf(resp, sizeof(resp), "{\"ok\":true,\"password\":\"%s\"}", mqttPassWord(fl));
+  server.send(200, "application/json", resp);
   // The client belongs to taskNetwork (see gMqttUp in common.h): it drops the session,
   // hands PubSubClient the new broker -- which it caches, so a saved setting that is not
   // handed over is never dialled -- and reconnects, within one pass of its loop.
@@ -1489,15 +1567,58 @@ static void handleApiConfigRS485() {
   if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
     sendJsonError(400, "Bad JSON"); return;
   }
-  unsigned long newBaud = doc["baud"]     | cfg.rs485Baud;
+  // The baud rate is the WALL's rate (busrate.h): it cannot simply be set, the modules have
+  // to be taken along. A change is handed to the switch procedure, which may refuse it.
+  unsigned long newBaud = doc["busRate"]  | (doc["baud"] | cfg.rs485Baud);
   cfg.rs485DataBits     = doc["dataBits"] | cfg.rs485DataBits;
   cfg.rs485Parity       = doc["parity"]   | cfg.rs485Parity;
   cfg.rs485StopBits     = doc["stopBits"] | cfg.rs485StopBits;
-  bool baudChanged      = (newBaud != cfg.rs485Baud);
-  cfg.rs485Baud         = newBaud;
   saveConfig();
-  if (baudChanged) { rs485.end(); rs485Begin(); }
+  if (newBaud != cfg.rs485Baud) {
+    char err[160];
+    if (!busRateRequest((uint32_t)newBaud, err, sizeof(err))) { sendJsonError(409, err); return; }
+  }
   server.send(200, "application/json", "{\"ok\":true}");
+}
+
+// GET  /api/bus/rate                 the configured rate, the UART's, eligibility, the last switch
+// POST /api/bus/rate {"rate":115200} switch the wall (refused with 409 and the module that blocks it)
+//      {"action":"recover"}          bring every module to 9600, then switch back to the setting
+//      {"action":"check"}            run the start-up check now
+//      {"action":"listen"}           listen at 9600 for unprovisioned modules now
+//      {"uart":9600}                 TEST ONLY: move the UART and nothing else, to rehearse a
+//                                    gateway that has lost its setting
+static void handleApiBusRate() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  static char out[900];
+  if (server.method() == HTTP_POST) {
+    if (!server.hasArg("plain")) { sendJsonError(400, "No body"); return; }
+    JsonDocument doc;
+    if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+      sendJsonError(400, "Bad JSON"); return;
+    }
+    char err[160] = "";
+    bool ok = false;
+    const char* action = doc["action"] | "";
+    if (doc["rate"].is<unsigned long>()) {
+      const uint32_t r = doc["rate"].as<unsigned long>();
+      printf("[RATE] %lu asked for by %s\n", (unsigned long)r, server.client().remoteIP().toString().c_str());
+      ok = busRateRequest(r, err, sizeof(err));
+    }
+    else if (!strcmp(action, "recover")) ok = busRateRecoverRequest(err, sizeof(err));
+    else if (!strcmp(action, "check"))   ok = busRateCheckRequest(err, sizeof(err));
+    else if (!strcmp(action, "listen"))  ok = busRateListenRequest(err, sizeof(err));
+    else if (doc["uart"].is<unsigned long>()) {
+      const uint32_t r = doc["uart"].as<unsigned long>();
+      if (!busRateValid(r))      strlcpy(err, "not a bus rate", sizeof(err));
+      else if (busRateBusy())    strlcpy(err, "a bus rate change is running", sizeof(err));
+      else { busUartSet(r); printf("[RATE] TEST: UART moved to %lu, the wall was not told\n", (unsigned long)r); ok = true; }
+    }
+    else strlcpy(err, "rate, action or uart required", sizeof(err));
+    if (!ok) { sendJsonError(409, err); return; }
+  }
+  busRateJson(out, sizeof(out));
+  server.send(200, "application/json", out);
 }
 
 // POST /api/config/settings  -- save all settings in one call
@@ -1512,13 +1633,40 @@ static void handleApiConfigSettings() {
   if (doc["ssid"].is<const char*>()) strlcpy(cfg.wifiSSID, doc["ssid"] | "", sizeof(cfg.wifiSSID));
   if (doc["pass"].is<const char*>()) strlcpy(cfg.wifiPass, doc["pass"] | "", sizeof(cfg.wifiPass));
   // MQTT
-  if (doc["mqHost"].is<const char*>())   strlcpy(cfg.mqttHost,   doc["mqHost"]   | "", sizeof(cfg.mqttHost));
-  if (doc["mqPort"].is<int>())           cfg.mqttPort = doc["mqPort"];
-  if (doc["mqUser"].is<const char*>())   strlcpy(cfg.mqttUser,   doc["mqUser"]   | "", sizeof(cfg.mqttUser));
-  if (doc["mqPass"].is<const char*>())   strlcpy(cfg.mqttPass,   doc["mqPass"]   | "", sizeof(cfg.mqttPass));
-  if (doc["mqPfx"].is<const char*>())    strlcpy(cfg.mqttPrefix, doc["mqPfx"]    | DEFAULT_MQTT_PREFIX, sizeof(cfg.mqttPrefix));
+  // Here a field is changed only if it is sent, so an explicit "mqPass":"" is a deliberate
+  // clear -- unlike /api/config/mqtt, where a blank password is the form's untouched box.
+  // Either way the change is filed in the connection history (mqttSettingsNote).
+  {
+    uint8_t fl = 0;
+    if (doc["mqHost"].is<const char*>()) {
+      const char* v = doc["mqHost"] | "";
+      if (strcmp(cfg.mqttHost, v)) fl |= CSET_HOST;
+      strlcpy(cfg.mqttHost, v, sizeof(cfg.mqttHost));
+    }
+    if (doc["mqPort"].is<int>()) {
+      const int v = doc["mqPort"];
+      if (cfg.mqttPort != v) fl |= CSET_HOST;
+      cfg.mqttPort = v;
+    }
+    if (doc["mqUser"].is<const char*>()) {
+      const char* v = doc["mqUser"] | "";
+      if (strcmp(cfg.mqttUser, v)) fl |= CSET_USER;
+      strlcpy(cfg.mqttUser, v, sizeof(cfg.mqttUser));
+    }
+    if (doc["mqPass"].is<const char*>()) {
+      const char* v = doc["mqPass"] | "";
+      if (strcmp(cfg.mqttPass, v)) fl |= v[0] ? CSET_PASS_CHANGED : CSET_PASS_CLEARED;
+      strlcpy(cfg.mqttPass, v, sizeof(cfg.mqttPass));
+    }
+    if (doc["mqPfx"].is<const char*>()) {
+      const char* v = doc["mqPfx"] | DEFAULT_MQTT_PREFIX;
+      if (strcmp(cfg.mqttPrefix, v)) fl |= CSET_PREFIX;
+      strlcpy(cfg.mqttPrefix, v, sizeof(cfg.mqttPrefix));
+    }
+    if (fl) mqttSettingsNote(fl);
+  }
   // RS485
-  unsigned long newBaud = doc["baud"] | cfg.rs485Baud;
+  unsigned long newBaud = doc["busRate"] | (doc["baud"] | cfg.rs485Baud);
   cfg.rs485DataBits  = doc["dataBits"] | cfg.rs485DataBits;
   cfg.rs485Parity    = doc["parity"]   | cfg.rs485Parity;
   cfg.rs485StopBits  = doc["stopBits"] | cfg.rs485StopBits;
@@ -1631,11 +1779,17 @@ static void handleApiConfigSettings() {
     cfg.stepMs = (uint8_t)sm;
     printf("[CFG] Default step pacing set to %d ms\n", sm);
   }
-  bool baudChanged = (newBaud != cfg.rs485Baud);
-  cfg.rs485Baud = newBaud;
   saveConfig();
-  if (baudChanged) { rs485.end(); rs485Begin(); }
-  server.send(200, "application/json", "{\"ok\":true}");
+  // The bus rate is not a field to store (busrate.h): a change starts the switch, and a
+  // refusal is reported without failing the rest of the save.
+  if (newBaud != cfg.rs485Baud) {
+    char err[160];
+    if (!busRateRequest((uint32_t)newBaud, err, sizeof(err))) {
+      char resp[224];
+      snprintf(resp, sizeof(resp), "{\"ok\":true,\"busRate\":\"refused\",\"busRateError\":\"%s\"}", err);
+      server.send(200, "application/json", resp);
+    } else server.send(200, "application/json", "{\"ok\":true,\"busRate\":\"switching\"}");
+  } else server.send(200, "application/json", "{\"ok\":true}");
   delay(100);
   // Only disconnect/reconnect if WiFi or MQTT credentials were in the payload
   bool hasWifi = doc["ssid"].is<const char*>() || doc["pass"].is<const char*>();
@@ -2629,7 +2783,11 @@ static void handleApiMqttTest() {
       if (doc["host"].is<const char*>()) strlcpy(host, doc["host"] | "", sizeof(host));
       if (doc["port"].is<int>())         port = doc["port"] | cfg.mqttPort;
       if (doc["user"].is<const char*>()) strlcpy(user, doc["user"] | "", sizeof(user));
-      if (doc["pass"].is<const char*>()) strlcpy(pass, doc["pass"] | "", sizeof(pass));
+      // A blank password is the form's untouched box, i.e. "the one you have" -- as long as
+      // it is for the stored username. Testing with an empty one instead reported "bad
+      // credentials" for a configuration that was working, which sent people to retype it.
+      const char* p = doc["pass"] | "";
+      if (p[0] || strcmp(user, cfg.mqttUser) != 0) strlcpy(pass, p, sizeof(pass));
     }
   }
   if (!host[0]) { sendJsonError(400, "no broker host configured"); return; }
@@ -2729,8 +2887,12 @@ static void handleApiQuiet() {
     }
     mqttPublishStateTopics();
   }
-  char out[40];
-  snprintf(out, sizeof(out), "{\"ok\":true,\"on\":%s}", gQuietTime ? "true" : "false");
+  // homeCheck: whether every reel reached its blank flap the last time quiet began (modules.h).
+  char chk[176];
+  sfHomeCheckJson(chk, sizeof(chk));
+  char out[232];
+  snprintf(out, sizeof(out), "{\"ok\":true,\"on\":%s,\"homeCheck\":%s}",
+           gQuietTime ? "true" : "false", chk);
   server.send(200, "application/json", out);
 }
 
@@ -3138,6 +3300,76 @@ static void handleApiPerf() {
   if (reset) perfReset();
 }
 
+// GET /api/mqtt/log -- the connection history (mqtt.h): what the broker session and the WiFi
+// link under it have done, newest first, and the last drop on its own so a run of retries
+// cannot push it out of sight. Read-only, never gated.
+static void connEventJson(const ConnEvent& e, uint8_t bootNow, uint32_t nowEpoch, uint32_t nowUp,
+                          char* out, size_t len) {
+  char why[96];
+  connEventWhy(e, why, sizeof(why));
+  // How long ago: by the clock when both ends have one, else by uptime within this boot.
+  long ago = -1;
+  if (e.epoch && nowEpoch >= e.epoch)   ago = (long)(nowEpoch - e.epoch);
+  else if (e.boot == bootNow && nowUp >= e.upS) ago = (long)(nowUp - e.upS);
+  int n = snprintf(out, len,
+    "{\"kind\":\"%s\",\"t\":%lu,\"up\":%lu,\"ago\":%ld,\"thisBoot\":%s,\"rc\":%d,\"n\":%u,"
+    "\"rssi\":%d,\"why\":\"%s\"",
+    connEventKind(e.kind), (unsigned long)e.epoch, (unsigned long)e.upS, ago,
+    e.boot == bootNow ? "true" : "false", (int)e.rc, (unsigned)e.n, (int)e.rssi, why);
+  if (n < 0 || (size_t)n >= len) { strlcpy(out, "{}", len); return; }
+  if (e.kind == CEV_SETTINGS) {
+    const IPAddress ip(e.arg);
+    n += snprintf(out + n, len - n, ",\"ip\":\"%s\",\"password\":\"%s\"", ip.toString().c_str(),
+                  (e.flags & CSET_PASS_CHANGED) ? "changed" : (e.flags & CSET_PASS_CLEARED) ? "cleared" :
+                  (e.flags & CSET_PASS_KEPT) ? "kept" : "unchanged");
+  } else if (e.kind == CEV_MQTT_FAILED) {
+    // Link evidence (mqtt.h): at how many of the folded attempts the router answered a ping,
+    // and how long since a web request last got through. Absent on rows that were not probed.
+    if (e.flags & CLNK_PROBED) {
+      n += snprintf(out + n, len - n, ",\"routerOk\":%u,\"routerSilent\":%u,\"routerKnown\":%s,\"noIp\":%s",
+                    (unsigned)e.gwOk, (unsigned)e.gwNo, (e.flags & CLNK_NOBASE) ? "false" : "true",
+                    (e.flags & CLNK_NOIP) ? "true" : "false");
+      if (e.webIdle != 0xFFFF) n += snprintf(out + n, len - n, ",\"webIdle\":%u", (unsigned)e.webIdle);
+    }
+  } else if (e.kind != CEV_BOOT && e.kind != CEV_REJOIN) {
+    // seconds the state that just ended had lasted: the session (lost/closed), the outage
+    // (mqtt-up, wifi-up), the association (wifi-down)
+    n += snprintf(out + n, len - n, ",\"after\":%lu", (unsigned long)e.arg);
+  }
+  if ((size_t)n < len - 1) { out[n++] = '}'; out[n] = 0; }
+}
+
+static void handleApiMqttLog() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  static ConnEvent ev[CONN_LOG_SIZE];           // taskWeb only: not on its stack
+  ConnEvent drop; uint8_t boot = 0;
+  const int n = connLogCopy(ev, CONN_LOG_SIZE, &drop, &boot);
+  const uint32_t nowEpoch = (uint32_t)rtcEpochNow();
+  const uint32_t nowUp    = (uint32_t)(millis() / 1000UL);
+  static char row[360];
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "application/json", "");
+  snprintf(row, sizeof(row),
+    "{\"ok\":true,\"configured\":%s,\"connected\":%s,\"forS\":%lu,\"passwordSet\":%s,"
+    "\"connects\":%lu,\"drops\":%lu,\"failures\":%lu,\"uptime\":%lu,\"now\":%lu,\"lastDrop\":",
+    cfg.mqttHost[0] ? "true" : "false", gMqttUp ? "true" : "false",
+    gMqttSinceMs ? (unsigned long)((millis() - gMqttSinceMs) / 1000UL) : (unsigned long)nowUp,
+    cfg.mqttPass[0] ? "true" : "false",
+    (unsigned long)gMqttConnects, (unsigned long)gMqttDrops, (unsigned long)gMqttFails,
+    (unsigned long)nowUp, (unsigned long)nowEpoch);
+  server.sendContent(row);
+  if (drop.kind == CEV_MQTT_LOST) { connEventJson(drop, boot, nowEpoch, nowUp, row, sizeof(row)); server.sendContent(row); }
+  else server.sendContent("null");
+  server.sendContent(",\"events\":[");
+  for (int i = 0; i < n; i++) {
+    if (i) server.sendContent(",");
+    connEventJson(ev[i], boot, nowEpoch, nowUp, row, sizeof(row));
+    server.sendContent(row);
+  }
+  server.sendContent("]}");
+  server.sendContent("");
+}
+
 void webInit() {
   static const char* COLLECT_HDRS[] = { "If-None-Match", "X-SF-Client" };
   server.collectHeaders(COLLECT_HDRS, 2);   // conditional GETs, and the dashboard's X-SF-Client tag
@@ -3240,6 +3472,9 @@ void webInit() {
   server.on("/api/flap/soak/rollback", HTTP_POST,   BUSGATED(handleApiSoakRollback));
   server.on("/api/flap/soak/rollback", HTTP_OPTIONS, handleOptions);
   server.on("/api/bus",              HTTP_GET,     handleApiBus);
+  server.on("/api/bus/rate",         HTTP_GET,     handleApiBusRate);
+  server.on("/api/bus/rate",         HTTP_POST,    handleApiBusRate);
+  server.on("/api/bus/rate",         HTTP_OPTIONS, handleOptions);
   server.on("/api/bus/hold",         HTTP_POST,    handleApiBusHold);
   server.on("/api/bus/hold",         HTTP_OPTIONS, handleOptions);
   server.on("/api/bus/release",      HTTP_POST,    handleApiBusRelease);
@@ -3285,6 +3520,7 @@ void webInit() {
   server.on("/api/status",           HTTP_GET,     handleApiStatus);
   server.on("/api/mqtt/test",        HTTP_POST,    handleApiMqttTest);
   server.on("/api/mqtt/test",        HTTP_OPTIONS, handleOptions);
+  server.on("/api/mqtt/log",         HTTP_GET,     handleApiMqttLog);
   server.on("/api/maintenance",      HTTP_GET,     handleApiMaintenance);
   server.on("/api/maintenance",      HTTP_POST,    handleApiMaintenance);
   server.on("/api/maintenance",      HTTP_OPTIONS, handleOptions);

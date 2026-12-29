@@ -18,8 +18,8 @@ interface, update the contract first and re-run its §10 checks.
 
 | Folder | What | Notes |
 |---|---|---|
-| `SplitFlapGateway/` | ESP32 gateway firmware (v4.4.0) | PlatformIO. Waveshare ESP32-S3-RS485-CAN. `openapi.yaml` is the REST spec. |
-| `SplitFlapUniversalFirmware/` | Module firmware (v36) | Runs on each flap module. Our Driverv5 boards take the **v5** image (hardware USART). |
+| `SplitFlapGateway/` | ESP32 gateway firmware (v4.7.0) | PlatformIO. Waveshare ESP32-S3-RS485-CAN. `openapi.yaml` is the REST spec. |
+| `SplitFlapUniversalFirmware/` | Module firmware (v37 + our local changes) | Runs on each flap module. Our Driverv5 boards take the **v5** image (hardware USART). |
 | `SplitFlapGatewayCompanion/` | Companion app (v2.11.0) | Runs on the Pi. It's the only writer to the flaps. |
 | `mock-gateway/` | **Ours.** Mock gateway, contract, HA package, reference client | Lets the software side build with no hardware. |
 | `../Kevin Splitflap/PCBs/` | Module driver PCB (ATtiny1616, KiCad) | |

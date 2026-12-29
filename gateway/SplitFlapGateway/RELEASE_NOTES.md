@@ -1,5 +1,294 @@
 # Split-Flap Gateway — Release Notes
 
+## v4.7.0 — 2026-11-28
+
+**A faster bus. With module firmware v37, a wall of v5 boards can run RS-485 at up to 115200
+baud, and the gateway takes every module there together — or tells you which one cannot go.**
+
+Needs module firmware **v37** on every module, and v5 boards. A wall left at 9600 behaves
+exactly as before.
+
+### Added
+
+- **Bus Speed**, under **Settings**, and `GET`/`POST /api/bus/rate`: 9600, 19200, 38400, 57600
+  or 115200. The rate belongs to the whole bus, so choosing one runs a procedure rather than
+  setting a UART:
+  - the gateway waits for the reels to stop, tells every module the new rate, follows, and
+    asks each module to confirm;
+  - a module that missed it is fetched about ten seconds later, when its trial at the new
+    rate has run out, and brought over; the modules already switched are not disturbed;
+  - any module still missing after three tries is named, and the rest stay at the new rate.
+- **It refuses unless every module can follow**, and names the one that cannot: a v4 board,
+  firmware older than v37, or a module that has not yet said what it is. Nothing is sent.
+- **Recover**: four seconds of traffic at 9600 make every module at another rate drop back
+  to 9600 by itself, whatever state the wall was in; the gateway then switches again.
+- **A start-up check.** The gateway opens the bus at the stored rate and asks the modules
+  that confirmed it last time. If they are silent it recovers and switches once, and reports
+  whoever is still missing. A wall that was just powered up gets a minute to finish homing
+  before its silence is believed.
+- **The supervisor.** If a module that can never follow appears on a fast wall, the wall and
+  the setting go back to 9600. If one appears that cannot be judged yet — unprovisioned, or
+  its version unread — the wall is held at 9600 with the setting kept, and returns by itself.
+- **New modules on a fast wall.** A blank module advertises at 9600, which a gateway at
+  115200 never hears. On an idle fast wall the gateway listens at 9600 for 16 seconds every
+  ten minutes (**Look for new modules** does it at once). Listening sends nothing, and any
+  frame that has to go out ends it first.
+- **Module firmware updates on a fast wall.** The update command goes out at the wall's rate
+  and the pages at 9600, which is the only rate a bootloader talks. Afterwards the wall is
+  recovered and switched back; if the new firmware is older than v37 the setting returns to
+  9600 instead.
+- Per module, `busRate` in `GET /api/flap/modules`, from its `B` reply or the new last field
+  of `Q`. In `GET /api/status`: `busRate`, `uartRate` and `rateParked`.
+- `POST /api/rs485/send` reports the `rate` the frame went out at. It never changes the rate.
+
+### Changed
+
+- **`baud` in the configuration is the wall's bus rate.** `POST /api/config/rs485` and
+  `/api/config/settings` no longer just store it: a change starts the switch, and is refused
+  with the reason if a module cannot follow. A stored rate that is not one of the five is
+  read as 9600.
+- Broadcast windows in the bus soak test use the module's slot widths for the rate in use.
+- Provisioning is refused for a few seconds while the bus is being brought to 9600.
+- API version **3.6.0**.
+
+### Fixed during bring-up
+
+- **The first module asked after every rate change "did not answer".** The receive buffer
+  was emptied a few milliseconds after the change, by another task, and took the head of the
+  next reply with it. It is now emptied at the change itself.
+
+### Tested
+
+On a 15-module wall of v5 boards running module firmware v37 as released (see below):
+
+| Case | Result |
+|---|---|
+| v37 modules, bus left at 9600 | replies parse as before; `Q` ends in `:9600`; `m<id>B` answers `B:9600` |
+| 115200 asked for with v36 modules on the wall | refused: "module 0 runs firmware v36; a faster bus needs v37" |
+| Switch 9600 → 115200 | 15 of 15 confirmed 0.4 s after the switch frame |
+| `m*A0-15` on 15 modules | 2.5 s from first reply to last at 115200, 9.9 s at 9600 |
+| Trial expiry: `m0B57600` through the raw endpoint, then nothing | the module answers at 9600 again after 10 s |
+| One module away at another rate when the wall switches | fetched after its trial ended, confirmed; 15 of 15 in 11 s |
+| Gateway UART forced to 9600 with the wall at 115200, then the start-up check | found the wall silent, recovered it, 15 of 15 back at 115200 in 7.4 s |
+| Restart of the gateway with the wall at 115200 | start-up check: all 15 answer |
+| Module firmware update of all 15 at 115200 | command at 115200, pages at 9600; every module restarted at 115200; wall confirmed; 63 s |
+| A fake unprovisioned module injected on the fast wall | wall held at 9600; returned to 115200 by itself, 15 of 15, once the entry aged out |
+| Listening at 9600, then a frame sent | the frame went out at 115200 and the listen ended |
+| Quiet Time home check at 115200 | 15 of 15 blank |
+| Switch back to 9600 | 15 of 15 confirmed |
+
+No checksum failures and no discarded frames were counted during these runs.
+
+Not exercised: a module physically disconnected during a switch (one was sent to another rate
+instead); a real blank module joining a fast wall (a fake advertisement was used, so the
+listen has not heard a real one); a power-cycled module (the restart after an update stood in
+for it); v4 boards; an update to firmware older than v37 from a fast wall; walls larger than
+15 modules; and long cable runs. The gateway board's RS-485 transceiver could not be
+identified from Waveshare's published documents; 115200 is below the limit of the slowest
+common parts and ran clean on this wall, which is the only evidence offered.
+
+**The module firmware used.** These runs were also the first time v37 switched rates on a
+real bus, and its first build went silent after its first rate change: it switched its
+transmitter off and on to change the rate, and on that microcontroller switching the
+transmitter off turns the TX pin back into an input. The module kept hearing and obeying — it
+entered its bootloader when told to — but could no longer answer. The released v37 keeps the
+transmitter on, and its v5 image is byte for byte the one these tests ran on.
+
+## v4.6.0 — 2026-11-23
+
+**Two reports, two answers. Quiet Time now checks that the wall really went blank, and homes
+again any module that did not. And when the broker cannot be reached, the gateway now finds
+out whose fault it is — and repairs the one kind it can.**
+
+### Quiet Time: did every flap go blank?
+
+The report was: "when the quiet time schedule blanks the display, from time to time not all
+flaps show blank; with homing everything is correct." Quiet Time has homed the wall since v3.6
+— a real reference run on every module, not a "show blank". But it did so with one broadcast
+frame, and a broadcast is never answered: a module that did not hear it kept its character
+until morning, the gateway never knew, and a home sent to correct it — **Home All** included —
+was suppressed like any other display motion while Quiet Time was on.
+
+#### Added
+
+- **The home check.** About 12 seconds after Quiet Time turns on — long enough for a move in
+  flight and the home itself to finish — the gateway asks each provisioned module where it is
+  (a `Q`, which moves nothing) and homes again, by id, each one that is not on its blank flap.
+  That module is then asked once more.
+  - It runs however Quiet Time was turned on: the schedule, the dashboard switch, REST, MQTT
+    or Home Assistant.
+  - It is one short frame every 200 ms, so a 45-module wall is checked in about 10 seconds.
+  - A module that does not answer is asked three times and then **left alone**: homing it
+    blind would spin a reel that is very likely already blank. A module older than firmware
+    v26 cannot be asked and is skipped.
+  - A reel still off its blank flap after two more homes is reported as a fault — that is a
+    Hall sensor or a jam, not a missed frame.
+  - It stops at once if Quiet Time is turned off, if anything takes a hold on the bus
+    (calibration, a backup, Maintenance mode), or if a firmware update starts.
+- **The result on the dashboard**, under **Settings ▸ Quiet Time Schedule**: e.g. *"Last
+  blanking check: 43 / 45 modules were blank, 2 homed again."* It is also `homeCheck` in
+  `GET /api/quiet`, and on the serial log.
+- **Each module that had to be homed again is filed in the bus incident log** (**Status ▸
+  Recent anomalies**, `GET /api/bus/incidents`) as kind `H`, and as `N` if it is still not blank
+  afterwards — so a module that misses the home night after night shows up by number.
+
+#### Changed
+
+- The check's own `Q` replies are not published as MQTT `diag` events; a `Q` asked for from
+  the dashboard or the API still is.
+
+#### Tested
+
+On a 15-module wall (module firmware v36):
+
+| Case | Result |
+|---|---|
+| Quiet Time on, nothing wrong | 14 confirmed blank in about 6 s of asking; the 15th, a module that answers nothing at all on this wall, counted as silent and not homed |
+| One module moved off its blank flap after the home (a calibration goto) | found, homed again, confirmed blank: `rehomed: 1`, one `H` incident |
+| The same module moved away again after each extra home | two `H` incidents, then `N`: `failed: 1` |
+| Quiet Time turned off 5 s after turning it on | check stopped, nothing sent |
+| Maintenance mode turned on before the check began | check stopped, nothing sent |
+
+Dashboard line checked in English, German and French with no console errors.
+
+Not exercised: a module that genuinely misses the broadcast (it cannot be provoked on demand —
+the test moved a reel instead), modules older than v26, and a wall larger than 15 modules.
+
+### MQTT: whose fault was the drop?
+
+A Connection History sent in from a 4.5 gateway showed the same outage again and again: the
+broker "stopped answering", then seven connect attempts "could not reach the broker", then a
+reconnect — 3 minutes 30 seconds after the drop was noticed, every time, roughly every 6 hours
+40 minutes. No login was ever refused, and WiFi stayed associated throughout at −52 dBm. Two
+causes fit that, and the history could not tell them apart: the broker's machine was away for
+four minutes, or the gateway's own WiFi link was associated and passing nothing.
+
+#### Added
+
+- **Link evidence.** Every connect attempt that does not reach a broker at all now also pings
+  the router, and the row says what came back: *"Broker unreachable – the router answered"* or
+  *"– the router did not answer either"*. Repeats add up, so one row reads "answered 6/7".
+  - The router answered: the gateway's link was fine. Look at the broker's side.
+  - The router was silent too: the fault is between the gateway and its access point.
+  - Also recorded: whether the gateway had an IP address, and how long since a web request
+    last reached it.
+  - In `GET /api/mqtt/log` these are `routerOk`, `routerSilent`, `routerKnown`, `noIp` and
+    `webIdle` on `mqtt-failed` rows.
+- **The gateway rejoins WiFi when the router goes silent.** After two attempts in a row
+  (about 30 seconds) at which the router did not answer while WiFi still claimed to be
+  associated, the gateway leaves the network and joins again, and the history gets a
+  **WiFi rejoined by the gateway** row saying why. It is off the network for a few seconds.
+  - Only if this router has answered a ping before on the same association. Some routers
+    never answer one; for those, silence proves nothing and nothing is done.
+  - Once at once; a second time only after 5 minutes; after that every 30.
+- **The broker is dialled the moment WiFi comes up**, not at the next 30-second mark. After a
+  rejoin that wait was the longest part of the outage; at power-up it was the first 30 seconds.
+
+#### Fixed
+
+- **The Connection History was partly in English on a translated dashboard** — "Last drop",
+  "Broker connect failed ×10", "After 6 h 38 min" — although every one of those had a
+  translation. The dictionary is fetched after the page, and text composed before it arrived
+  stayed as it was built. The history (and the new Quiet Time line) is now drawn again when
+  the dictionary is in.
+- **Reasons the gateway sent as English text are now translated**: the WiFi channel, why the
+  gateway restarted, and why it closed a session itself.
+- **Long reasons were cut off at the right edge** of the history on a wide screen. The event
+  column now wraps.
+
+#### Changed
+
+- **The older rule for rejoining WiFi no longer fires when the router answers.** It rejoined
+  after five failures if no web request had arrived for five minutes; a router that answers
+  is evidence the link is fine, so now it does not.
+- **The history is kept across this update.** Its rows grew by four bytes; the 4.5 history is
+  converted rather than discarded, so the drops from before the update are still there to
+  compare with.
+
+#### Tested
+
+On the wall:
+
+| Case | Result |
+|---|---|
+| Update from the 4.5 history layout | all 24 rows kept, new rows added after them |
+| Broker pointed at a closed port, router answering | `mqtt-failed` ×3 with `routerOk` 3, `routerSilent` 0; no rejoin |
+| The same, with a test build whose "router" was an unused address from 75 s after boot | silent at two attempts 30 s apart, then a `wifi-rejoin` row; WiFi back in 4 s and the broker dialled at once; router marked not known after the rejoin and no second rejoin |
+| Broker settings restored | connected at once |
+| German dashboard with the dictionary delayed 4 s | drawn in English first, redrawn in German when it arrived; French and English also checked, no console errors |
+
+Not exercised: a real access point that stays associated and stops passing traffic (the test
+substituted a silent address for the router), a router that never answers pings, a lost DHCP
+lease, and the 5- and 30-minute limits on repeated rejoins.
+
+### API
+
+- API version **3.5.0**: `homeCheck` in `/api/quiet`, the link fields and the `wifi-rejoin`
+  kind in `/api/mqtt/log`, kinds `H` and `N` in `/api/bus/incidents`.
+
+## v4.5.0 — 2026-11-19
+
+**Saving the MQTT settings no longer erases the broker password, and the gateway now keeps a
+record of every connection drop and the reason for it.**
+
+The report was: "the gateway keeps losing the MQTT connection; when I go back in and enter the
+password it reconnects immediately; the password field is empty." The gateway does reconnect by
+itself — every 30 seconds, for as long as WiFi is up — so a session that stays down until the
+password is retyped means the stored password was no longer the right one.
+
+### Fixed
+
+- **"Save MQTT" with the password box empty erased the stored password.** The password is never
+  sent back to the dashboard, so its box is empty every time the page loads, and the gateway
+  stored whatever the box held. Saving after changing anything else on that card — or nothing —
+  replaced the password with an empty one. The session already running carried on, so nothing
+  looked wrong; the next reconnect, hours or days later when the broker or the WiFi next
+  blinked, was refused as "bad credentials" every 30 seconds until someone typed the password
+  again. **A blank password now keeps the stored one.** It is removed when the username is
+  blank too, or with `"clearPass":true` over the API.
+- **"Save WiFi" had the same trap**, with a worse outcome: the gateway left the network and
+  came back as its setup access point. A blank password for the *same* network name keeps the
+  stored one; a blank password with a different name is an open network, as before.
+- **"Test Connection" with the box empty tested an empty password**, and so reported "bad
+  credentials" for a configuration that was working — which is what sends people to retype
+  it. It now tests the stored password when the username is the stored one.
+- **The password boxes say when a password is stored** ("Saved - leave blank to keep") instead
+  of sitting empty, and no longer invite the browser's password manager to fill them in.
+
+### Added
+
+- **Connection History**, on **Settings ▸ MQTT** and at `GET /api/mqtt/log`: every change in the
+  broker session and the WiFi link under it, newest first, each with the time, the reason, how
+  long the thing had lasted and the signal strength at that moment.
+  - a session **lost**: closed by the broker or the network, the broker stopped answering the
+    keep-alive, or WiFi went down under it (with the WiFi stack's own reason);
+  - a connect attempt **failed**: unreachable, timed out, wrong username or password, not
+    authorised — repeats fold into one row with a count;
+  - WiFi up and down, a gateway restart and why, and a session the gateway closed itself;
+  - **every save of the MQTT settings**, from which address, and whether the password was
+    changed, kept or cleared.
+
+  The most recent drop is kept apart so a night of retries cannot push it out of the list.
+  The history lives in RTC memory: it survives a restart — including a crash or watchdog
+  restart — and is empty only after a power cut.
+- The same events on the serial log, e.g.
+  `[MQTT] Connection lost after 8123 s: rc=-3 (the connection was closed by the broker or the network), RSSI -61 dBm`.
+- `GET /api/config` reports `mqPassSet` and `wifiPassSet` — whether a password is stored, never
+  the password. `POST /api/config/mqtt` answers with what it did to the password.
+
+### Changed
+
+- API version **3.4.0**.
+
+### Tested
+
+On the wall, against a scripted broker: a save with a blank password kept the stored one (the
+broker received the same password on the reconnect), the test button with a blank box sent the
+stored password, and a closed socket, a broker gone silent, and refused logins each produced
+the right row. "Save WiFi" with a blank password rejoined the network in four seconds with the
+password intact, and left its own rows: WiFi down, the session lost with it, both back. The
+history was still there after the firmware was replaced underneath it.
+
 ## v4.4.0 — 2026-11-10
 
 **The dashboard was slow, and almost none of it was the dashboard. This release is what a

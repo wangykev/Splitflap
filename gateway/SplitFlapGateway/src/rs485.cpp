@@ -15,6 +15,7 @@ static char sfFrameCmd(const uint8_t* data, size_t len, int* outAddr);
 static size_t sfKnownCommandLen(const uint8_t* data, size_t len);
 static uint32_t buildSerialConfig();
 static void sfQuietCapturePending(const uint8_t* data, size_t len);
+static volatile TaskHandle_t quietPass = NULL;   // see rs485SendThroughQuiet
 static void sfTrackFromFrame(const uint8_t* data, size_t len);
 
 // Allocate the monitor ring (PSRAM preferred). Call once from setup() before
@@ -270,6 +271,7 @@ void rs485Begin() {
   // buffer holds a full frame with margin. Must be set before begin() to apply.
   rs485.setRxBufferSize(1024);
   rs485.begin(cfg.rs485Baud, buildSerialConfig(), RS485_RX_PIN, RS485_TX_PIN);
+  gBusRate.uart = cfg.rs485Baud;
   rs485.setPins(-1, -1, -1, RS485_EN_PIN);
   rs485.setMode(UART_MODE_RS485_HALF_DUPLEX);
   DBG("[RS485] baud=%lu\n", cfg.rs485Baud);
@@ -575,7 +577,7 @@ void rs485Send(const uint8_t* data, size_t len, bool raw) {
   // Quiet Time: swallow normal display-motion frames so the flaps stay still.
   // The request is acknowledged (we return as if sent) and the desired display
   // is remembered for resync; nothing reaches the bus and tracking is unchanged.
-  if (gQuietTime && sfFrameIsDisplayMotion(data, bare)) {
+  if (gQuietTime && quietPass != xTaskGetCurrentTaskHandle() && sfFrameIsDisplayMotion(data, bare)) {
     sfQuietCapturePending(data, bare);
     DBG("[QUIET] suppressed display frame (%u bytes)\n", (unsigned)bare);
     return;
@@ -610,9 +612,11 @@ void rs485Send(const uint8_t* data, size_t len, bool raw) {
       pending = a;
     }
   }
+  busRateBeforeTx();                                        // never talk at the listening rate
   rs485.write(data, bare);                                  // the bare command...
   if (appendNL) { const uint8_t nl = '\n'; rs485.write(&nl, 1); }  // ...+ terminator unless version query
   rs485.flush();
+  busRateNoteTx(data, bare);
   txCount++;
   // Update per-module display tracking from this frame. Doing it here -- the
   // single point every outbound frame passes through -- means raw sends are
@@ -648,7 +652,29 @@ void rs485Send(const uint8_t* data, size_t len, bool raw) {
   if (txMutex) xSemaphoreGive(txMutex);
 }
 
+// Straight to the wire: no monitor row, no MQTT copy, no tracking. For the bus-rate recovery,
+// which says the same thing eighty times in four seconds to modules that cannot read it.
+void rs485SendUnlogged(const char* s) {
+  if (!s || !s[0]) return;
+  if (txMutex) xSemaphoreTake(txMutex, portMAX_DELAY);
+  busRateBeforeTx();
+  rs485.write((const uint8_t*)s, strlen(s));
+  rs485.flush();
+  txCount++;
+  gBusRate.lastTxMs = millis() | 1;
+  if (txMutex) xSemaphoreGive(txMutex);
+}
+
 // Send a null-terminated ASCII string on RS485
 void rs485SendStr(const char* s) {
   rs485Send((const uint8_t*)s, strlen(s));
+}
+
+// The one frame allowed to move a reel while Quiet Time is on: the home check's second home
+// for a module that missed the broadcast (modules.cpp). The pass is the CALLING TASK, not a
+// flag, so a display frame another task sends in the same instant is still suppressed.
+void rs485SendThroughQuiet(const char* s) {
+  quietPass = xTaskGetCurrentTaskHandle();
+  rs485SendStr(s);
+  quietPass = NULL;
 }
