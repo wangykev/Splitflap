@@ -189,6 +189,51 @@ def test_a_second_temporary_message_replaces_the_first(tmp_path):
     asyncio.run(go())
 
 
+def test_a_temporary_message_puts_back_the_manual_message_it_covered(tmp_path):
+    """LOCAL CHANGE. A message was up, not an app: when the timed one ends (or a second
+    timed one that replaced it), the message comes back instead of a blank wall."""
+    async def go():
+        c = _controller(tmp_path, FakeGateway())
+        await c.send_text("DINNER AT 7")
+        c.show_temporary("WELCOME ALEX", 60)
+        await _until(lambda: "ALEX" in _shown(c), "the first welcome never drew")
+        c.show_temporary("WELCOME SAM", 0.1)
+        await _until(lambda: "SAM" in _shown(c), "the second welcome never drew")
+        await _until(lambda: "DINNER AT 7" in _shown(c), "the message never came back")
+        await c.stop()
+    asyncio.run(go())
+
+
+def test_a_temporary_message_does_not_bring_back_a_cleared_one(tmp_path):
+    async def go():
+        c = _controller(tmp_path, FakeGateway())
+        await c.send_text("DINNER AT 7")
+        await c.clear()
+        c.show_temporary("WELCOME ALEX", 0.1)
+        await _until(lambda: "ALEX" in _shown(c), "the welcome never drew")
+        await _until(lambda: not _shown(c).strip(), "the wall never went blank")
+        await c.stop()
+    asyncio.run(go())
+
+
+def test_starting_an_app_or_playlist_ends_a_temporary_message(tmp_path):
+    """LOCAL CHANGE. The app used to wait, unseen, for the timer to run out."""
+    async def go():
+        c = _controller(tmp_path, FakeGateway())
+        c.attach_plugins(FakePlugins(page="CLOCK"))
+        c.show_temporary("WELCOME ALEX", 60)
+        await _until(lambda: "ALEX" in _shown(c), "the welcome never drew")
+        await c.run_app("clock")
+        await _until(lambda: "CLOCK" in _shown(c), "the app stayed hidden", timeout=2.0)
+
+        c.show_temporary("WELCOME SAM", 60)
+        await _until(lambda: "SAM" in _shown(c), "the welcome never drew")
+        await c.run_playlist([{"app": "clock", "duration": 5}])
+        await _until(lambda: "CLOCK" in _shown(c), "the playlist stayed hidden", timeout=2.0)
+        await c.stop()
+    asyncio.run(go())
+
+
 def test_stop_cancels_a_live_temporary_message(tmp_path):
     """stop() used to leave the temp task alive to repaint/blank a closed display."""
     async def go():

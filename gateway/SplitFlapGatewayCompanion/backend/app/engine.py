@@ -93,6 +93,9 @@ class DisplayController:
         # Bumped by every manual takeover (compose / home). fire_interrupt compares it
         # so a message sent DURING a timed interrupt is not blanked when it ends.
         self._takeovers = 0
+        # LOCAL CHANGE: the manual message holding the board, or None. A timed message
+        # over it puts it back when it ends, as it would an app.
+        self._held_page: str | None = None
         # True while a CANVAS app owns the Matrix panel (it drew straight to the
         # framebuffer, bypassing the flaps). The next driver to take over must hand
         # the panel back to the reel wall first — see _cancel_task.
@@ -336,6 +339,7 @@ class DisplayController:
         self._skip_evt.clear()             # a skip must not leak past the run it aimed at
         self.active_app = None
         self.active_playlist = None
+        self._held_page = None
         self.state.active_app = None
         self.state.active_playlist = None
         # Nothing is on the flaps that belongs to an app any more.
@@ -355,6 +359,7 @@ class DisplayController:
         # A manual message replaces whatever was playing, so there is nothing to come
         # back to — a restart should leave the board alone, not resurrect the old app.
         self._remember(None)
+        self._held_page = clean
         old = self._task
         if old and not old.done():
             old.cancel()  # releases the lock at its next await
@@ -369,6 +374,7 @@ class DisplayController:
         self._takeovers += 1
         self._remember(None)                       # as send_text_bg — a manual takeover
         clean = self._normalize(text, frame=frame)
+        self._held_page = clean
         await self._run_manual(clean, style=style, speed=speed)
         return clean
 
@@ -595,6 +601,9 @@ class DisplayController:
             # A matrix-only app on a wall with no framebuffer has nothing to draw on.
             raise NeedsCanvasError(f"{app_id} needs a Matrix panel this wall does not have")
         await self._cancel_task()
+        # LOCAL CHANGE (here, run_zones and run_playlist): something new was asked for, so
+        # a timed message gives way now instead of hiding it until the timer runs out.
+        await self._cancel_temp()
         self._clear_driver_flags()
         self.active_app = app_id
         self.state.active_app = app_id
@@ -642,6 +651,7 @@ class DisplayController:
         driver, exclusive with apps/playlists like every driver."""
         spec = self.validate_zones(zones)
         await self._cancel_task()
+        await self._cancel_temp()
         self._clear_driver_flags()
         label = name or " + ".join(z["app"] for z in spec)
         self.active_app = f"zones:{label}"
@@ -1148,6 +1158,7 @@ class DisplayController:
                            name: str | None = None) -> None:
         """Cycle a list of playlist entries (apps and/or composed messages)."""
         await self._cancel_task()
+        await self._cancel_temp()
         self._clear_driver_flags()
         self.active_playlist = name or "(unsaved)"
         self.state.active_playlist = self.active_playlist
@@ -1302,10 +1313,18 @@ class DisplayController:
             finally:
                 self._interrupt_over.set()
         # A running app/playlist redraws itself now the interrupt is over; if there is none,
-        # the message would just sit there, so revert to blank.
+        # the message would just sit there, so put back the manual message it covered, or
+        # revert to blank.
         if blank_if_idle and takeovers == self._takeovers \
                 and not (self.active_app or self.active_playlist):
-            await self.clear()
+            if (self._held_page or "").strip():
+                await self._emit_page(
+                    self._held_page, style=style,
+                    speed=int(self.config.display.get("transition_speed", 15)),
+                    unless=lambda: takeovers != self._takeovers
+                    or bool(self.active_app or self.active_playlist))
+            else:
+                await self.clear()
 
     async def fire_overlay_ticker(self, text: str, seconds: float, *, frame: bool = False,
                                   color=(255, 255, 255), band: bool = True) -> None:

@@ -53,7 +53,7 @@ def build(deps) -> APIRouter:
         grid string from the click-to-type editor), this takes ordinary text.
 
         `seconds` makes it temporary: after that long the display reverts to whatever was
-        playing (or blanks if nothing was). This is what the Home Assistant integration and a
+        playing, or the message that was up (or blanks if nothing was). This is what the Home Assistant integration and a
         `rest_command` use — no Vestaboard key needed."""
         d = deps.display_for(request)
         if req.style and req.style not in renderer.ALL_STYLES:
@@ -65,7 +65,8 @@ def build(deps) -> APIRouter:
                                                   icon=req.icon or "info", accent=req.accent)
             d.ha.publish_state()
             return {"ok": True, "seconds": req.seconds,
-                    "reverts_to": "app/playlist" if running else "blank"}
+                    "reverts_to": "app/playlist" if running
+                    else "message" if (d.controller._held_page or "").strip() else "blank"}
         d.controller.send_text_bg(page, style=req.style)
         d.ha.publish_state()
         return {"ok": True}
