@@ -1,10 +1,10 @@
 # Split-Flap Wall BOM (Bill of Materials)
 
-A 3 × 15 (45-module) split-flap wall: Adam G Makes modules on Kevin's ATtiny1616 driver board, an
-ESP32-S3 RS-485 gateway, a WS2815 LED perimeter strip, and a Raspberry Pi running Home Assistant
+A 3 × 16 (48-module) split-flap wall: Adam G Makes modules on Kevin's ATtiny1616 driver board, an
+ESP32-S3 RS-485 gateway, a 12 V SK6812 RGBW LED perimeter strip, and a Raspberry Pi running Home Assistant
 with a "Hey Venus" voice satellite. See `../gateway/CLAUDE.md` for the full project plan.
 
-**Prices checked 2026-10-19 (JLCPCB driver + bus board quote 2026-10-27, not yet ordered; power supply 2026-10-27), in USD, before sales tax and shipping unless a row says otherwise.**
+**Prices checked 2026-10-19 (JLCPCB driver + bus board quote 2026-10-27, not yet ordered; power supply 2026-10-27; LED strip 2026-12-17), in USD, before sales tax and shipping unless a row says otherwise.**
 The *Price* column marks where each number came from:
 - **LIVE**: read from the product page.
 - **SNIP**: taken from a search-result snippet, because the store blocked page loads.
@@ -20,17 +20,17 @@ Pack prices are rounded up to whole packs.
 | [2. Bus boards (15 bare PCBs)](#2-bus-board) | in the JLCPCB order |
 | Power board (5 boards, SMD parts assembled; see [§6](#6-power)) | in the JLCPCB order |
 | ↳ **JLCPCB checkout for all three (quote 2026-10-28, final checkout incl. shipping and tariffs)** | **$369.57** |
-| [3. Module hardware (45 modules)](#3-module-hardware-45-modules) | $237.66 |
+| [3. Module hardware (48 modules)](#3-module-hardware-48-modules) | $237.66 |
 | [4. Programming (UPDI flasher)](#4-programming-updi-flasher) | incl. above |
 | [5. Gateway & RS-485 bus](#5-gateway--rs-485-bus) | $18.99 |
 | [6. Power](#6-power) | $67.07 |
-| [7. LED perimeter strip](#7-led-perimeter-strip) | $56.67 |
+| [7. LED perimeter strip](#7-led-perimeter-strip) | $52.98 |
 | [9. Case (plywood back, laser-cut acrylic)](#9-case) | ≈ $99.09 |
-| **Wall total (Kevin's hardware side)** | **≈ $849.05** |
+| **Wall total (Kevin's hardware side)** | **≈ $845.36** |
 | [8. Raspberry Pi + voice satellite (software side)](#8-raspberry-pi--voice-satellite) | $253.45 |
-| **Grand total** | **≈ $1,103** |
+| **Grand total** | **≈ $1,099** |
 
-Realistic all-in budget: **≈ $1,119–1,144**, about $169–194 over the $950 the proposal asks for.
+Realistic all-in budget: **≈ $1,115–1,140**, about $165–190 over the $950 the proposal asks for.
 - The total above already includes shipping and tariffs for JLCPCB (the full checkout quote) and Elecrow.
 - Add roughly $45–70 for shipping from the other stores: Vetco, Adafruit, Seeed, Jameco, DigiKey, Waveshare and Laser by the Creek. Amazon is usually free over $35 or with Prime; Home Depot is store pickup.
 
@@ -49,7 +49,7 @@ Optional add-ons, not in the total:
 
 Source: `PCBs/Driverv5/SplitFlapDriverV5.kicad_pcb.kicad_pcb` (driver board **V5**). The board is 30 × 60 mm, 2-layer, 1.6 mm.
 
-The order is 50 boards (45 needed plus 5 spares) using JLCPCB **Economic PCBA**, top side only.
+The order is 50 boards (48 needed plus 2 spares) using JLCPCB **Economic PCBA**, top side only.
 JLCPCB solders the two through-hole connectors (J3, J4) too. Parts marked DNP are left off the
 BOM and CPL and are fitted by hand.
 
@@ -86,7 +86,7 @@ The table below is the older driver-only breakdown (quote 2026-10-25, adjusted b
 | Customs and duties | $71.80 |
 | Shipping | $45.00 |
 | Other checkout fees (the difference between the line items and the quoted checkout total) | $5.31 |
-| **Total (≈ $5.75 per needed board)** | **$258.85** |
+| **Total (≈ $5.39 per needed board)** | **$258.85** |
 
 Notes:
 - **Changes from V4:**
@@ -106,7 +106,10 @@ Notes:
 Source: `PCBs/bus-board-5-module/` (Gerbers: `FAB/SplitFlapBusBoard-5module-202mm.zip`). This is
 Adam G's 5-module bus board rebuilt in KiCad with the A/B labels fixed. It's a 202 × 24 mm bare
 2-layer PCB with exposed copper strips for +12 V, B, A and GND on the front, where the module pogo
-pins ride. A row of 15 modules is 15 × 40.4 mm = 606 mm, so each row uses 3 boards: 9 needed, 15 to order.
+pins ride. A row of 16 modules is 16 × 40.4 mm = 646.4 mm, so each row uses 3 whole boards (15 modules)
+plus a 40.4 mm piece for the 16th. Cut the pieces from the ends of spare boards, because only the ends
+have joining holes: each spare gives 2, so the 3 rows use 9 whole boards and 2 cut ones. 11 of the 15
+are used. After cutting, file the edge and check with a meter that no strips touch.
 
 | Item | Link | Qty | Unit | Ext | Price |
 |---|---|---|---|---|---|
@@ -120,30 +123,30 @@ Notes:
   match the driver board. Wire the gateway's A and B terminals to the strips by these labels.
 - **Joining boards:** each end has 4 holes (1.0 mm), 2.54 mm in from the edge, so matching holes on
   two butted boards are 5.08 mm apart. Bridge each strip with a short wire, or a 3-pin 2.54 mm
-  header with the middle pin pulled: 4 bridges per joint, 24 in total. Use **20 AWG** for 12 V and
-  GND (the joint nearest the feed carries up to ~3.75 A); 18 AWG is too thick for the holes.
+  header with the middle pin pulled: 4 bridges per joint, 36 in total (3 joints per row). Use **20 AWG** for 12 V and
+  GND (the joint nearest the feed carries up to ~4 A); 18 AWG is too thick for the holes.
 - Keep solder off the strip faces where the pogo pins slide, and wipe the strips with isopropyl
   alcohol before installing.
 - `PCBs/bus-board/` holds a single-piece 606 mm version of the same board, not ordered: it would
-  have cost about $41.18 for 5 boards.
+  have cost about $41.18 for 5 boards. It only holds 15 modules.
 
-## 3. Module hardware (45 modules)
+## 3. Module hardware (48 modules)
 
 | Part | Qty/module | Need | Product | Pack | Packs | $/pack | Ext | Price |
 |---|---|---|---|---|---|---|---|---|
-| M3 hex nut | 12 | 540 | [300 pcs M3 hex nuts, 304 SS](https://www.amazon.com/dp/B0DM1JHK1D) | 300 | 2 | $6.88 | $13.76 | LIVE |
-| M3 × 8 mm flat head | 4 | 180 | [KADRICK M3×8 countersunk, 300 pcs](https://www.amazon.com/dp/B0H1CKZ7PS) | 300 | 1 | $9.99 | $9.99 | LIVE |
-| M3 × 30 mm flat head | 4 | 180 | [KADRICK M3×30 countersunk, 200 pcs](https://www.amazon.com/dp/B0H1CMJY7Q) | 200 | 1 | $9.99 | $9.99 | LIVE |
-| M3 × 40 mm flat head | 4 | 180 | [KADRICK M3×40 countersunk, 170 pcs](https://www.amazon.com/dp/B0H1CTDXTB) | 170 | 1 | $9.99 | $9.99 | LIVE |
-| M3 × 40 mm (top-up, 10 short) | – | 10 | [iexcell M3×40, 50 pcs](https://www.amazon.com/dp/B0GRB2DW2T). Confirm it's flat head, or buy a 2nd KADRICK pack (+$4) | 50 | 1 | $5.98 | $5.98 | LIVE |
-| A3144 Hall sensor | 1 | 45 | [A3144, 30 pcs](https://www.amazon.com/dp/B0DQ4GV916) | 30 | 2 | $6.88 | $13.76 | LIVE |
-| 28BYJ-48 stepper, **12 V** | 1 | 45 (+5 spare) | [Elecrow 28BYJ-48 12 V](https://www.elecrow.com/28byj48-high-quality-stepper-motor-12v-p-784.html). Ships from China; check the cart for real shipping and confirm the 5-pin JST-XH plug | 1 | 50 | $1.00 | $50.00 | LIVE |
+| M3 hex nut | 12 | 576 | [300 pcs M3 hex nuts, 304 SS](https://www.amazon.com/dp/B0DM1JHK1D) | 300 | 2 | $6.88 | $13.76 | LIVE |
+| M3 × 8 mm flat head | 4 | 192 | [KADRICK M3×8 countersunk, 300 pcs](https://www.amazon.com/dp/B0H1CKZ7PS) | 300 | 1 | $9.99 | $9.99 | LIVE |
+| M3 × 30 mm flat head | 4 | 192 | [KADRICK M3×30 countersunk, 200 pcs](https://www.amazon.com/dp/B0H1CMJY7Q) | 200 | 1 | $9.99 | $9.99 | LIVE |
+| M3 × 40 mm flat head | 4 | 192 | [KADRICK M3×40 countersunk, 170 pcs](https://www.amazon.com/dp/B0H1CTDXTB) | 170 | 1 | $9.99 | $9.99 | LIVE |
+| M3 × 40 mm (top-up, 22 short) | – | 22 | [iexcell M3×40, 50 pcs](https://www.amazon.com/dp/B0GRB2DW2T). Confirm it's flat head, or buy a 2nd KADRICK pack (+$4) | 50 | 1 | $5.98 | $5.98 | LIVE |
+| A3144 Hall sensor | 1 | 48 | [A3144, 30 pcs](https://www.amazon.com/dp/B0DQ4GV916) | 30 | 2 | $6.88 | $13.76 | LIVE |
+| 28BYJ-48 stepper, **12 V** | 1 | 48 (+2 spare) | [Elecrow 28BYJ-48 12 V](https://www.elecrow.com/28byj48-high-quality-stepper-motor-12v-p-784.html). Ships from China; check the cart for real shipping and confirm the 5-pin JST-XH plug | 1 | 50 | $1.00 | $50.00 | LIVE |
 | ↳ Elecrow shipping (~2.2 kg) + possible tariff | – | – | – | – | – | – | ≈ $25.00 | EST |
 | *Alternative:* 28BYJ-48 12 V + ULN2003, 10 sets | – | – | [Amazon](https://www.amazon.com/dp/B0D4WS7MR6), select the 12 V option | 10 | (5) | $24.00 | ($120.00) | LIVE |
-| Pogo pin, 9 mm (2.0 mm head, 5.0 mm tube, 1.0 mm tail) | 4 | 184 (180 + 4 for the gateway) | [Yibuy 2 mm gold pogo pins, 100 pcs](https://www.amazon.com/dp/B07FPKKK9W). This is the designer's listing | 100 | 2 | $12.99 | $25.98 | LIVE |
-| 3 × 1 mm N52 magnet | 1 | 45 | [N52 D3×1 mm, 1000 pcs](https://www.amazon.com/dp/B0F4CD3GC1). Cheaper packs don't state the grade | 1000 | 1 | $21.59 | $21.59 | LIVE |
-| Hall sensor cable, 3-pin | 1 | 45 | [JST 3-pin pigtails, 60 pairs](https://www.amazon.com/dp/B0F6T5CJ2T). ⚠ This listing is JST-**XH** 2.54 mm, but J4 is JST-**PH** 2.0 mm. Buy a JST-PH 3-pin pigtail pack instead (similar price) | 60 | 1 | $11.99 | $11.99 | LIVE |
-| 35 mm DIN rail, 1 m (cut to ~600 mm per row) | – | 3 | [Slotted steel DIN rail, 1 m](https://www.amazon.com/dp/B019Q9E86W) | 1 | 3 | $7.95 | $23.85 | LIVE |
+| Pogo pin, 9 mm (2.0 mm head, 5.0 mm tube, 1.0 mm tail) | 4 | 196 (192 + 4 for the gateway; only 4 spare) | [Yibuy 2 mm gold pogo pins, 100 pcs](https://www.amazon.com/dp/B07FPKKK9W). This is the designer's listing | 100 | 2 | $12.99 | $25.98 | LIVE |
+| 3 × 1 mm N52 magnet | 1 | 48 | [N52 D3×1 mm, 1000 pcs](https://www.amazon.com/dp/B0F4CD3GC1). Cheaper packs don't state the grade | 1000 | 1 | $21.59 | $21.59 | LIVE |
+| Hall sensor cable, 3-pin | 1 | 48 | [JST 3-pin pigtails, 60 pairs](https://www.amazon.com/dp/B0F6T5CJ2T). ⚠ This listing is JST-**XH** 2.54 mm, but J4 is JST-**PH** 2.0 mm. Buy a JST-PH 3-pin pigtail pack instead (similar price) | 60 | 1 | $11.99 | $11.99 | LIVE |
+| 35 mm DIN rail, 1 m (cut to ~640 mm per row) | – | 3 | [Slotted steel DIN rail, 1 m](https://www.amazon.com/dp/B019Q9E86W) | 1 | 3 | $7.95 | $23.85 | LIVE |
 | **Subtotal** (incl. §4) | | | | | | | **$237.66** | |
 
 ## 4. Programming (UPDI flasher)
@@ -180,19 +183,19 @@ An **external** 12 V brick: no mains wiring enters the case. The brick plugs int
 DC cable plugs into the power board's 4-pin DIN jack, whose barrel pokes 4 mm through a Ø13.5 mm hole in the case side (panel at most 4 mm thick there).
 
 **Load estimate:**
-- 45 steppers: about 7 A typical, 9 A worst case (45 × ~0.2 A), only while flaps are moving. The firmware releases the coils after every move, so they draw nothing at rest.
+- 48 steppers: about 7.5 A typical, 9.6 A worst case (48 × ~0.2 A), only while flaps are moving. The firmware releases the coils after every move, so they draw nothing at rest.
 - Driver logic and gateway: about 1.5 A.
-- WS2815 strip: 6–8 A at full white uncapped. It runs straight off the switched 12 V, with no fuse.
+- SK6812 strip: about 5.5 A at full brightness uncapped (two rows of ~2.3 m = 4.6 m × 14.4 W/m ≈ 66 W at 12 V; the whole 5 m roll would be 72 W, 6 A). It runs straight off the switched 12 V, with no fuse.
 
 **LED cap:** the gateway gives the strip whatever the motors leave, to keep the 15 A brick under 12 A (80%):
 
-`LED cap = 10.5 A − 0.2 A × (modules moving)`, limited to the strip's ~7 A maximum
+`LED cap = 10.5 A − 0.2 A × (modules moving)`, limited to the strip's ~6 A maximum
 
-- 0–17 modules moving: no dimming; the strip can run at full white.
-- All 45 moving: the cap drops to 1.5 A.
+- 0–22 modules moving: no dimming; the strip can run at full brightness.
+- All 48 moving: the cap drops to 0.9 A.
 - The gateway counts a module as moving from the moment it sends that module a move. It lowers the cap *before* sending, and raises it only after the move's expected time has passed, so the LEDs and motors never briefly overlap.
 
-**Calibrate the cap:** FastLED's `setMaxPowerInVoltsAndMilliamps` uses a power model for 5 V WS2812B LEDs, not WS2815. Measure the strip's current at full white and set the model with `setPowerModel()`, or the cap will be off.
+**Calibrate the cap:** the gateway drives the strip with Adafruit NeoPixel, which has no current limiter, so the gateway estimates the current itself. (FastLED's `setMaxPowerInVoltsAndMilliamps` wouldn't help: its model is for 5 V RGB WS2812B, not 12 V RGBW.) Measure the cut strip's current with each channel (R, G, B, W) alone at 255, and with all four at 255. Then estimate a frame as the sum over pixels of (channel value ÷ 255 × that channel's measured current per pixel), and scale brightness down when it's over the cap. The 14.4 W/m figure is the seller's, so trust the measurement.
 
 **Voltage at the modules:** 12.0 V from the brick, minus about 0.1 V (typical) to 0.4 V (peak) in its DC cable, minus the 0.3 V drop of each driver's D3 Schottky diode. That leaves about **11.25–11.6 V**, which is fine: the ULN2003 already drops about 1 V, and the 5 V regulator needs only about 5.4 V. No boost converter is needed. Don't extend the brick's DC cable; if you need more reach, extend the AC side.
 
@@ -218,18 +221,38 @@ Notes:
 
 ## 7. LED perimeter strip
 
-WS2815 12 V, 144 LED/m, about 3 m around the perimeter. Data comes from GPIO2 through the power
-board, which has the level shifter (U1, 74AHCT1G125), its own 5 V regulator (U2, 78L05) and the 330 Ω
-series resistor (R9). The strip wires to the power board's LED START (J8: 12V, DIN, BIN, GND) and LED END
-(J9) pads, so it is powered from the 12 V supply and injected at both ends. Details are in
-`../gateway/CLAUDE.md`, Phase 2.
+SK6812 RGBW, 12 V, 60 LED/m, in **two rows** around the perimeter, chained into one data line. Data
+comes from GPIO2 through the power board, which has the level shifter (U1, 74AHCT1G125), its own 5 V
+regulator (U2, 78L05) and the 330 Ω series resistor (R9). The strip wires to the power board's LED START
+(J8: 12V, DIN, GND) and LED END (J9: 12V, GND) pads, so it is powered from the 12 V supply. **Leave J8's
+BIN pad empty:** the SK6812 has no backup data line, and BIN is only tied to DIN on the board, so nothing
+needs changing. Details are in `../gateway/CLAUDE.md`, Phase 2.
+
+- **Pixels, not LEDs:** on this 12 V strip one IC drives a group of 3 LEDs, so it has **20 pixels/m**
+  (cuttable every 3 LEDs, about 50 mm) even though it has 60 LEDs/m. Two rows of ~2.3 m come to about
+  92 pixels, and `LED_COUNT` in the gateway counts pixels. Animations such as the thinking comet move in
+  50 mm steps. Behind the 10 mm standoff and the black LED acrylic that should still read as a glow. If it
+  doesn't look smooth enough, look for a 12 V RGBW strip sold as "1 IC per LED" (60 pixels/m) instead.
+- **Two rows, one chain:** run row 1 from the start corner all the way around and back to it, then carry
+  on into row 2 beside it, going the same direction, until it ends at the start corner again. Row 1's DO
+  feeds row 2's DI at that corner. On one continuous strip that's just a step over to the second row. If
+  the strip won't bend that far, cut at a cut mark and bridge 12V, data and GND with short wires. Since
+  both rows run the same way, pixel *i* and pixel *i* + (pixels per row) sit side by side.
+- **Power:** all the strip ends land at the start corner. Tie their 12 V together and their GND together
+  there, and feed that point from both J8 and J9: two 18 AWG feeds in parallel. Splice the wires off the
+  board, since each pad takes only one 18 AWG wire. The point farthest from the feed is then the middle of
+  each row, ~1.1 m away. Put the 1000 µF capacitor at that corner.
+- **No backup data line:** one dead pixel blacks out every pixel after it, including all of row 2. Keep
+  the leftover strip: to fix a dead pixel, cut out its 3-LED segment and splice in a spare.
+- **Byte order:** SK6812 RGBW is usually GRBW (`NEO_GRBW + NEO_KHZ800` in Adafruit NeoPixel). Check
+  it on the bench by lighting red, green, blue and white one at a time.
 
 | Item | Link | Qty | Unit | Ext | Price |
 |---|---|---|---|---|---|
-| BTF-LIGHTING WS2815 12 V 144 LED/m, IP30, 1 m reel (buy 3). Select the 144 LED / 3.2 ft option | [Amazon B07LG5JG3Z](https://www.amazon.com/dp/B07LG5JG3Z) | 3 | $18.89 | $56.67 | SNIP |
-| *Backup:* SuperLightingLED WS2815 144/m, IP20, one 3 m reel | [SuperLightingLED](https://www.superlightingled.com/dc12v-ws2815-upgraded-ws2812b-1m-144-leds-individually-addressable-digital-led-strip-lights-dual-signal-wires-waterproof-dream-color-programmable-5050-rgb-flexible-led-ribbon-light-p-2134.html) | (1) | $36.98 | (−$19.69) | LIVE |
+| Superlighting SK6812-RGBW-60W10-12V: SK6812 RGBW, 12 V, 60 LED/m (20 pixels/m, 3 LEDs per IC), 10 mm wide, 14.4 W/m, white FPC, one 5 m roll. Choose **Non-Waterproof IP20 - Adhesive Back** (no surcharge; IP67 is +$6) and either RGB + Warm White 3000 K or RGB + Daylight White 6000 K (one buyer says the 6000 K looks closer to neutral) | [Superlighting](https://www.superlightingled.com/sk6812-rgbw-60ledsm-dc12v-10mmwide-digital-intelligent-addressable-led-strip-lights-5m164ft-per-roll-p-2400.html) | 1 | $52.98 | $52.98 | LIVE |
+| *Alternative:* BTF-LIGHTING 12 V SK6812 RGBW 60 LED/m, 5 m, IP30. The store blocked page loads, so the price is from a search result: check the pixels per meter and the price before buying | [BTF-LIGHTING](https://www.btf-lighting.com/products/dc12v-sk6812-rgbw-led-strip-individual-addressable) | (1) | $39.99 | (−$12.99) | SNIP |
 | 1000 µF capacitor, ≥16 V. One is C1 on the power board (bulk cap after the switch, hand-soldered), one goes across the strip's power input at the strip | [Vetco](https://vetco.net/products/1000uf25vdc_1000uf_25_volt_electrolytic_capacitor) ($2.85 ea) | 2 | – | $0 | **Already have** |
-| **Subtotal** | | | | **$56.67** | |
+| **Subtotal** | | | | **$52.98** | |
 
 **Replaced by the power board:** the SN74AHCT125N level shifter ×2 ($1.39), the 12 V → 5 V buck converter
 (Vetco D93), the perfboard (Adafruit #571) and the separate 330 Ω resistor. The buck and perfboard were
@@ -237,7 +260,9 @@ already owned, so only the $1.39 comes off.
 
 **Who pays:** we buy the strip ourselves, not Build18, and it isn't bought yet (see the note under §8).
 
-Strip length: the strip runs around the inside of the case's side panels (§9). The case is about 880 × 280 mm, so that's about 2.3 m. 3 m is bought to leave margin for the corners and mounting.
+Strip length: the strip runs around the inside of the case's side panels (§9). The case is about 880 × 280 mm, so one lap is about 2.3 m and the two rows need about 4.6 m. One 5 m roll leaves about 0.4 m for the corners, the step between the rows and spare segments. If the measured lap comes out over ~2.4 m, buy a second roll. The two 10 mm rows sit side by side across the 95 mm depth of the side panels.
+
+**Replaced (2026-12-17):** the WS2815 144/m strip (3 × 1 m BTF-LIGHTING, $56.67). Two rows of SK6812 RGBW 60/m cover a wider band for less power: 120 LEDs per metre of perimeter instead of 144.
 
 ## 8. Raspberry Pi + voice satellite
 
@@ -285,16 +310,16 @@ Pi prices are high in 2026 because of the RAM shortage.
 
 ## 9. Case
 
-The modules (606 × 240 mm) sit in the middle, with a bay on each side for the electronics. That makes the case about **880 × 280 × 95 mm** outside. The height is 240 mm of modules, plus about 15 mm above and below for the LED strip and its standoff, plus the two 3 mm panels.
+The modules (646 × 240 mm) sit in the middle, with a bay about 114 mm wide on each side for the electronics. That makes the case about **880 × 280 × 95 mm** outside. The height is 240 mm of modules, plus about 15 mm above and below for the LED strip and its standoff, plus the two 3 mm panels.
 
 - **Left bay:** no longer holds mains or a power supply, since the 12 V brick sits outside the case. It only needs the power board (157 × 25.5 mm), whose DIN jack pokes through the case side next to the rocker switch, so it can shrink.
 - **Right bay (low voltage):** the gateway, on the top rail extended into the bay. Nothing else goes here now that the level shifter is on the power board.
 
 How it goes together:
 - **Back:** 3/8" plywood, cut to 880 × 280 mm. It carries the 3 DIN rails, the bay electronics and the wall hangers. 3/8" (instead of 1/4") gives screws about 9 mm of thread and keeps the 880 mm span flat; cut it on a table or circular saw, since most hobby lasers won't cut it cleanly.
-- **Front:** 1/8" black acrylic, laser-cut in one piece. It has one window per module, sized from the module CAD. It's held on with M3 countersunk screws into printed brackets, so it comes off for service.
-- **Sides:** 1/8" black LED acrylic, about 95 mm deep. It looks matte black when the LEDs are off and passes about 29% of their light, in the LEDs' own colour. The WS2815 strip sits on printed clips about 10 mm inside the panels so the LEDs blend instead of showing as dots. The 4-pin DIN power jack goes through the left end panel.
-- **Joints:** printed corner brackets plus M3 screws and nuts left over from §3, which has about 120 spare M3×8 screws and 60 spare nuts.
+- **Front:** 1/8" black acrylic, laser-cut in one piece. It has one window per module (3 rows of 16), sized from the module CAD. It's held on with M3 countersunk screws into printed brackets, so it comes off for service.
+- **Sides:** 1/8" black LED acrylic, about 95 mm deep. It looks matte black when the LEDs are off and passes about 29% of their light, in the LEDs' own colour. The two rows of SK6812 strip sit side by side on printed clips about 10 mm inside the panels so the LEDs blend instead of showing as dots. The 4-pin DIN power jack goes through the left end panel.
+- **Joints:** printed corner brackets plus M3 screws and nuts left over from §3, which has about 108 spare M3×8 screws and only 24 spare nuts. The brackets need about 24, so buy a few more nuts.
 - **Laser bed:** the front and back each need a bed of at least about 900 × 290 mm, and the one-piece top and bottom side strips need about 900 × 100 mm. The 18 × 36" front sheet fits whole on a 36 × 24" bed; on a smaller bed, trim it to about 290 mm tall on a table saw first.
 
 | Item | Link | Qty | Unit | Ext | Price |
@@ -309,18 +334,18 @@ How it goes together:
 
 ## 10. 3D-printed parts (not priced)
 
-| Part | Qty/module | Qty (45 modules) |
+| Part | Qty/module | Qty (48 modules) |
 |---|---|---|
-| Enclosure Body | 1 | 45 |
-| Enclosure Right Cover | 1 | 45 |
-| Enclosure Left Cover | 1 | 45 |
-| Drum Body | 1 | 45 |
-| Drum Cap | 1 | 45 |
-| DIN Rail Mount | 1 | 45 |
-| Motor Gear | 1 | 45 |
-| Center Gear | 1 | 45 |
-| Gear Plate | 1 | 45 |
-| Wire Retainer | 1 | 45 |
-| Flap | 64 | 2880 |
+| Enclosure Body | 1 | 48 |
+| Enclosure Right Cover | 1 | 48 |
+| Enclosure Left Cover | 1 | 48 |
+| Drum Body | 1 | 48 |
+| Drum Cap | 1 | 48 |
+| DIN Rail Mount | 1 | 48 |
+| Motor Gear | 1 | 48 |
+| Center Gear | 1 | 48 |
+| Gear Plate | 1 | 48 |
+| Wire Retainer | 1 | 48 |
+| Flap | 64 | 3072 |
 | Gateway case (base + shell, `SplitFlapGatewayCase.3mf`) | – | 1 |
 | Case corner brackets (side ↔ back and side ↔ front), front-panel screw brackets, top/bottom strip splices, LED strip clips, wall hangers (to design) | – | ~30 |

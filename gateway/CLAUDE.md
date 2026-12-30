@@ -1,6 +1,6 @@
 # Split-flap wall: project game plan
 
-A 3 × 15 (45-module) split-flap display with an LED perimeter strip and a "Hey Venus" voice
+A 3 × 16 (48-module) split-flap display with an LED perimeter strip and a "Hey Venus" voice
 assistant. This file is the living plan: what exists, what's decided, and what still has to be
 built. Update the **Status** and **Roadmap** sections as work lands.
 
@@ -35,7 +35,7 @@ well-commented so they're easy to review.
 voice satellite (Pi) → HA Assist → LLM ──calls──► script.splitflap_show_answer
                          │                               │ sanitize()
           satellite state│                               ▼
-                         ▼                          Companion ──REST /api/rs485/batch──► Gateway ──RS-485──► 45 modules
+                         ▼                          Companion ──REST /api/rs485/batch──► Gateway ──RS-485──► 48 modules
                  rest_command /api/led ──────────────────────────────────────────────► Gateway ──GPIO2────► LED strip
 ```
 
@@ -72,9 +72,9 @@ voice satellite (Pi) → HA Assist → LLM ──calls──► script.splitflap
 - [ ] Build or buy the gateway: Waveshare ESP32-S3-RS485-CAN. Flash the stock `SplitFlapGateway`
       firmware (`pio run -t upload`, or the prebuilt `.factory.bin` at `0x0`).
 - [ ] First boot: join the `Split-Flap-GW` / `12345678` AP, open `192.168.4.1`, enter WiFi. Set the
-      **grid to 3 rows × 15 cols** in Settings.
+      **grid to 3 rows × 16 cols** in Settings. The Companion copies it from the gateway.
 - [ ] Build the modules, flash `SplitFlapUniversalFirmware` (our Driverv5 boards need the **v5**
-      image: `pio run -e v5`, or `firmware-v5.hex` from the release; never the v4 `.hex` over UPDI), then provision IDs 0–44 (id = row × 15 + col)
+      image: `pio run -e v5`, or `firmware-v5.hex` from the release; never the v4 `.hex` over UPDI), then provision IDs 0–47 (id = row × 16 + col)
       and calibrate each one from the gateway dashboard.
 - [ ] Smoke test: `curl -X POST http://<gw>/api/flap/text -d '{"text":"HELLO","start":0}'`.
 - [ ] Hand the gateway IP to Jace. Jace points the Companion's `GATEWAY_URL` and the HA
@@ -83,19 +83,32 @@ voice satellite (Pi) → HA Assist → LLM ──calls──► script.splitflap
       fix the mock to match.
 
 ### Phase 2: LED strip hardware (Kevin)
-- [ ] Strip: WS2815 (12 V), 144 LEDs/m, mounted around the display perimeter. **Cut it to the real
-      perimeter and record the exact LED count, start corner and direction here:**
+- [ ] Strip: SK6812 RGBW (12 V), 60 LEDs/m, in **two rows** around the display perimeter, chained
+      into one data line: row 1 goes all the way around from the start corner, then row 2 runs beside
+      it in the same direction and ends back at the start corner. Row 1's DO feeds row 2's DI there.
+      On this 12 V strip one IC drives 3 LEDs, so it is **20 pixels/m** (cut every ~50 mm), and two
+      rows of ~2.3 m come to about 92 pixels. `LED_COUNT` counts **pixels**, not LEDs. Pixel *i* and
+      pixel *i* + `LED_COUNT`/2 sit side by side. **Cut it to the real perimeter and record the exact
+      pixel count, start corner and direction here:**
       `LED_COUNT = ___`, `start corner = ___`, `direction = ___`.
 - [ ] Data: **GPIO2** on the Waveshare 2.0 mm header (GPIO1 is a spare; neither pin is used by the
-      firmware or is a strapping pin). Run it through a 74AHCT125 level shifter (3.3 V → 5 V,
-      needs its own small 5 V buck) and a 330 Ω series resistor at the strip. Tie BI to GND on
-      the first pixel.
-- [ ] Power: feed the strip **directly from the 12 V PSU, injected at both ends**. Do **not** power
-      it through the Waveshare board or the module rail/pogo pins. Use a common ground with the
-      gateway and a 1000 µF capacitor at the strip input. Worst case is roughly 6–8 A at 12 V for
-      3 m of 144/m at full white, so check the seller's W/m. Size the PSU for the modules plus
-      the strip at its brightness cap.
+      firmware or is a strapping pin). Wire GPIO2 and GND to the power board's GATEWAY IO pads (J7).
+      The board does the rest: level shifter U1 (74AHCT1G125, 3.3 V → 5 V, with its own 78L05),
+      330 Ω series resistor R9, then DIN at LED START (J8: 12V, DIN, BIN, GND). No separate
+      level-shifter board or 5 V buck is needed. **Leave J8's BIN pad empty:** the SK6812 has no
+      backup data line, so one dead pixel blacks out everything after it, row 2 included. Keep the
+      leftover strip to splice in a new 3-LED segment.
+- [ ] Power: feed the strip **directly from 12 V**. All the strip ends meet at the start corner, so
+      tie their 12 V together and their GND together there, and feed that point from both the
+      power board's J8 (LED START) and J9 (LED END) pads, splicing the wires off the board. Do
+      **not** power it through the Waveshare board or the module rail/pogo pins. Use a common
+      ground with the gateway and a 1000 µF capacitor at the strip input. The seller rates the strip
+      at 14.4 W/m, so the two rows (~4.6 m) draw about 5.5 A at 12 V at full brightness. Measure it:
+      the LED cap in BOM.md §6 assumes ~6 A at most.
 - [ ] Bench-test the strip with a tiny standalone sketch before touching the gateway firmware.
+      Confirm the byte order by lighting red, green, blue and white one at a time (expected GRBW,
+      `NEO_GRBW + NEO_KHZ800`). Measure the current with each channel alone at 255 and with all
+      four at 255, for the LED cap.
 
 ### Phase 3: LED support in the gateway firmware (Kevin). The contract is the spec.
 Implement exactly CONTRACT.md §4. The mock (`mock_gateway.py`, `Wall.set_led` / `h_led` /
@@ -103,9 +116,9 @@ Implement exactly CONTRACT.md §4. The mock (`mock_gateway.py`, `Wall.set_led` /
 
 | File | Change |
 |---|---|
-| `src/led.h`, `src/led.cpp` (new) | LED state machine (`idle`/`listening`/`thinking`/`speaking`) and the animations: listening = whole strip glows, thinking = a comet circling from the start corner in the configured direction, speaking = pulse, idle = off. Auto-expiry: listening 10 s, thinking/speaking 30 s. Cap brightness at 40 during quiet time. A `taskLED` FreeRTOS task draws at about 60 fps. |
-| `src/common.h` | `LED_PIN 2`, `LED_COUNT`, `LED_START_CORNER`, `LED_DIRECTION`, `LED_MAX_BRIGHTNESS`. Put them next to the RS-485 pins (around line 118). |
-| `platformio.ini` | Add `adafruit/Adafruit NeoPixel` to `lib_deps`. It uses RMT, so WiFi can't glitch it. |
+| `src/led.h`, `src/led.cpp` (new) | LED state machine (`idle`/`listening`/`thinking`/`speaking`) and the animations: listening = whole strip glows, thinking = a comet circling from the start corner in the configured direction, speaking = pulse, idle = off. Auto-expiry: listening 10 s, thinking/speaking 30 s. Cap brightness at 40 during quiet time. A `taskLED` FreeRTOS task draws at about 60 fps. The strip is two rows chained into one: draw each frame for one row's positions and write it to both rows, so pixel *i* and *i* + `LED_COUNT`/2 match. The API's `color` is RGB; the strip is RGBW, so convert (for example W = min(R, G, B), subtracted from each), and use the white chip for plain white. Estimate each frame's current from the measured per-channel currents and scale brightness down to the LED cap (BOM.md §6). |
+| `src/common.h` | `LED_PIN 2`, `LED_COUNT` (pixels, both rows together), `LED_ROWS 2`, `LED_START_CORNER`, `LED_DIRECTION`, `LED_MAX_BRIGHTNESS`. Put them next to the RS-485 pins (around line 118). |
+| `platformio.ini` | Add `adafruit/Adafruit NeoPixel` to `lib_deps`, and create the strip with `NEO_GRBW + NEO_KHZ800` (SK6812 RGBW). It uses RMT, so WiFi can't glitch it. It has no current limiter, so `led.cpp` does the cap. |
 | `src/main.cpp` | `ledInit()` in `setup()`. Spawn `taskLED` on **core 1**, low priority, next to the other tasks (around line 166), so it never competes with RS-485 on core 0. Optionally add it to `[WDG]` stack telemetry. |
 | `src/web.cpp` | `GET`/`POST /api/led` plus `OPTIONS`. **Don't wrap it in `CONTENTGATED`**: LEDs must work during maintenance. Validation and errors match the contract. **Add `"led"` to `features` and the `"led":{count,startCorner,direction}` object to `/api/capabilities`** (around line 1232). That single entry turns LEDs on for the Pi. |
 | `src/mqtt.cpp` | Subscribe to `<prefix>/led/set` (plain state or JSON) and handle it **before** the `busBusy()` gate, like `maintenance/set`. Publish `<prefix>/led/state`. |
@@ -118,7 +131,7 @@ behaviour is unchanged.
 
 ### Phase 4: software side (Jace), tracked here for visibility
 - [ ] Load `ha/splitflap_venus.yaml` on the Pi and pass *Check configuration*. Expose
-      `script.splitflap_show_answer` to Assist. Put the 3 × 15 limit in the agent's instructions.
+      `script.splitflap_show_answer` to Assist. Put the 3 × 16 limit in the agent's instructions.
 - [ ] Voice satellite on the Pi. Wake word: a stock one for development, then a custom
       "Hey Venus" model (openWakeWord or Porcupine). This is configured entirely in HA and is
       outside the contract.
@@ -127,6 +140,7 @@ behaviour is unchanged.
       it goes through the Companion, and free text goes through `sanitize`.
 
 ### Later / ideas (not committed)
+- Code-level improvement ideas from reading the firmware live in `IMPROVEMENTS.md`.
 - Per-state LED colours chosen by the Pi (the API already accepts `color` and `brightness`).
 - An HA `light` entity for the strip via MQTT discovery.
 - A physical button on GPIO1 (for example, push-to-talk or clearing the wall).

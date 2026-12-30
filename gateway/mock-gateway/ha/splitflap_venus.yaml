@@ -3,7 +3,7 @@
 #  The CONTRACT.md rules, implemented in HA:
 #    * everything DISPLAYED goes through the Companion (the only writer to the flaps)
 #    * the gateway is called directly ONLY for LED states, and only if it advertises "led"
-#    * every answer is sanitized (on-reel characters only, 3 x 15) right before it is sent
+#    * every answer is sanitized (on-reel characters only, 3 x 16) right before it is sent
 #
 #  Install: put this file in <config>/packages/ and add to configuration.yaml:
 #      homeassistant:
@@ -95,15 +95,15 @@ script:
     alias: Show answer on the split-flap display
     description: >-
       Show a short answer on the split-flap display in the room. The display has exactly 3 lines
-      of 15 characters and shows only capital letters, digits, spaces and the punctuation
-      ! @ # $ & ( ) - + = ; " : % ' . , / ? *. Write at most 3 short lines of 15 characters
+      of 16 characters and shows only capital letters, digits, spaces and the punctuation
+      ! @ # $ & ( ) - + = ; " : % ' . , / ? *. Write at most 3 short lines of 16 characters
       (about 40 characters in total), no emoji, no symbols like degree signs. Use this whenever
       the user asks to show, display or put something on the board.
     mode: queued
     fields:
       text:
         name: Text
-        description: The text to show, at most 3 lines of 15 characters.
+        description: The text to show, at most 3 lines of 16 characters.
         required: true
         example: "72 F AND SUNNY"
         selector:
@@ -113,11 +113,11 @@ script:
       - variables:
           # sanitize(): the guarantee behind the character rule (same steps as
           # venus_client.py's sanitize). Lookalike folding -> uppercase -> transliterate what is
-          # left (cafe, strasse) -> anything still off the reel becomes a space -> word-wrap to 15
+          # left (cafe, strasse) -> anything still off the reel becomes a space -> word-wrap to 16
           # -> keep 3 lines, marked "..." when cut, so a long answer is shortened deliberately
           # instead of being cropped by the Companion (which keeps the MIDDLE lines).
           clean: >-
-            {%- set cols = 15 -%}{%- set rows = 3 -%}
+            {%- set cols = 16 -%}{%- set rows = 3 -%}
             {%- set caps = state_attr('sensor.splitflap_gateway_capabilities', 'charset') or {} -%}
             {%- set allowed = caps.get('common') or " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$&()-+=;\":%'.,/?*" -%}
             {%- set fold = {'‘':"'", '’':"'", '‚':"'", '‛':"'", '′':"'", '`':"'", '´':"'",
@@ -161,9 +161,13 @@ script:
                   {%- endif -%}
                 {%- endfor -%}
               {%- endfor -%}
-              {%- if ns.cur != '' -%}
+              {#- an empty paragraph is a deliberate blank line, except at the start or end -#}
+              {%- if ns.cur != '' or ns.lines -%}
                 {%- set ns.lines = ns.lines + [ns.cur] -%}
               {%- endif -%}
+            {%- endfor -%}
+            {%- for _ in ns.lines if ns.lines[-1] == '' -%}
+              {%- if ns.lines[-1] == '' -%}{%- set ns.lines = ns.lines[:-1] -%}{%- endif -%}
             {%- endfor -%}
             {%- if ns.lines | length > rows -%}
               {%- set last = ns.lines[rows - 1] -%}

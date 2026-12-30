@@ -9,7 +9,7 @@ CONTRACT.md, which the real firmware does not have yet.
 
 Open http://localhost:8080/ for the viewer (flap grid + LED strip + maintenance/quiet switches).
 
-    python mock_gateway.py                          # 3x15 wall, LEDs on, port 8080
+    python mock_gateway.py                          # 3x16 wall, LEDs on, port 8080
     python mock_gateway.py --no-led                 # behave like today's real firmware (no LEDs)
     python mock_gateway.py --leds 150 --start-corner tr --direction ccw
     python mock_gateway.py --mqtt localhost:1883    # also speak MQTT (needs: pip install paho-mqtt)
@@ -1010,7 +1010,7 @@ def main():
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--rows", type=int, default=3)
-    ap.add_argument("--cols", type=int, default=15)
+    ap.add_argument("--cols", type=int, default=16)
     ap.add_argument("--charset", default=FLAPSET_DEFAULT,
                     help="the modules' reel in flap order (default: the firmware's built-in reel)")
     ap.add_argument("--flip-ms", type=int, default=150,

@@ -17,7 +17,7 @@ the mock. (First verified 2026-10-19 against firmware v3.17.0 and Companion v2.1
                                │
          display (text, apps)  │  LED states only
                  ▼             ▼
-            Companion  ─────► Gateway (ESP32) ──RS-485──► 45 flap modules
+            Companion  ─────► Gateway (ESP32) ──RS-485──► 48 flap modules
          (only writer)          └──────────────GPIO2────► LED perimeter strip
 ```
 
@@ -42,7 +42,7 @@ to every call (the first wall is always `default`; `GET /api/displays` lists the
 | Show the weather | `POST /api/apps/run` `{"app":"weather"}` | Cycles pages about every 8 s: conditions, UV, a 3-day forecast. Uses keyless Open-Meteo, so **no API key is needed**. |
 | Show an answer | `POST /api/message` `{"text":"…"}` with **no `seconds`** | `{"ok":true}`. **It replaces the running app and stays up** until something else is shown. The app does not come back. |
 | Blank the wall | `POST /api/apps/stop` | Stops the app **and blanks the wall**. **You don't need to call this before a message.** |
-| What's showing | `GET /api/current_state` | `active_app` (null while a message is up), `string` (45 chars, row-major), `transport.connected` |
+| What's showing | `GET /api/current_state` | `active_app` (null while a message is up), `string` (48 chars, row-major), `transport.connected` |
 | Live updates | `GET /api/events` (SSE) | `event: display` with the same JSON whenever something changes |
 | Health | `GET /api/health` | `{"ok":true,"version":"2.11.0"}` |
 
@@ -79,13 +79,13 @@ The flaps carry the gateway's `charset.common` from `GET /api/capabilities`. On 
 2. Uppercases.
 3. Transliterates letters: `é` → `E`, `ß` → `SS`.
 4. Replaces **anything still off the reel with a space**.
-5. Word-wraps to 15 columns.
+5. Word-wraps to 16 columns.
 6. Keeps 3 lines, ending with `...` when cut.
 
 | LLM wrote | Wall shows |
 |---|---|
 | `It’s 72°F ☀️ café` | `IT'S 72 F CAFE` |
-| `Dinner at 7:30 — don't be late…` | `DINNER AT 7:30` / `- DON'T BE` / `LATE...` |
+| `Dinner at 7:30 — don't be late…` | `DINNER AT 7:30 -` / `DON'T BE LATE...` |
 | a 110-character weather ramble | `THE WEATHER` / `TODAY IN SAN` / `FRANCISCO IS...` |
 
 The same function exists twice, with identical output on the test strings: `sanitize()` in
@@ -142,9 +142,9 @@ capabilities: "led": {"count":300, "startCorner":"bl", "direction":"cw"}
 
 ## 5. Answer length
 
-The wall is **3 lines × 15 characters**. **This limit must be in the LLM's instructions**: the
+The wall is **3 lines × 16 characters**. **This limit must be in the LLM's instructions**: the
 Assist agent's prompt and the `show_answer` script description. For example: *"At most 3 short
-lines of 15 characters, about 40 characters total, no emoji or symbols."* `sanitize` truncates as
+lines of 16 characters, about 40 characters total, no emoji or symbols."* `sanitize` truncates as
 a backstop, so a long answer is shortened deliberately, at a word boundary with `...`, instead of
 the Companion cropping its first and last lines.
 
@@ -195,7 +195,7 @@ python mock_gateway.py --state-file mock.json          # http://localhost:8080 =
 GATEWAY_URL=http://<this-machine>:8080 python -m app    # unmodified Companion → mock
 ```
 
-The viewer shows the 3×15 flaps, the LED strip around them, the Companion registration, and any
+The viewer shows the 3×16 flaps, the LED strip around them, the Companion registration, and any
 off-reel warnings. Its **Maintenance** and **Quiet time** buttons let you test the failure paths.
 Use `--no-led` to behave like today's real firmware, and `--mqtt host:1883` (needs `paho-mqtt`)
 to also speak the gateway's MQTT topics.
@@ -218,7 +218,7 @@ This is what the mock emulates and the Companion uses. **Don't call these from t
   Guidance for any direct writer: send whole frames in one call, use `skip` for unchanged cells,
   and never stream per character.
 - `POST /api/flap/text` `{"text","start"}`, `/api/flap/char` `{"id","char"}`, `/api/flap/index`,
-  `/api/flap/home` `{"id":-1}`. There is no wrapping: module id = row × 15 + col.
+  `/api/flap/home` `{"id":-1}`. There is no wrapping: module id = row × 16 + col.
 - `GET /api/display/state` `{rows, cols, cells[]}`.
 - Character resolution: lowercase folds to uppercase, except the colour codes `r o y g b p w`, and
   `"` maps to the reel's `q` flap.
@@ -241,9 +241,14 @@ cover `sanitize()` and the HA package, which didn't change, so they weren't re-r
 and also checked: a symbol the reel doesn't carry (♥) arrives as its stand-in (`*`), or as a
 blank if the reel lacks that too (↑ → `^`), with no off-reel warnings.
 
+The wall changed from 3×15 to **3×16** on 2026-12-29. Re-run then against the mock with Companion
+2.11.0, and passed: the Companion copying the 3×16 grid, all 48 flaps, 2, 3, an app resuming after a
+restart, a message during maintenance, the LED state, and 7 (3,000 random texts, which exposed and
+fixed a difference in blank lines). Not re-run: the re-send automation, quiet time and LED expiry.
+
 1. **Connects:** the Companion registers, reads capabilities, mirrors its settings blob (663 bytes)
    to the gateway, and the blob survives a mock restart (`--state-file`).
-2. **Time / Weather:** both render correctly on 3×15. Weather needed no API key.
+2. **Time / Weather:** both render correctly. Weather needed no API key.
 3. **A message over a running app** replaces it and stays up past the next minute. Stop is not
    needed first.
 4. **Restart:** after a Companion restart, an app resumes but a message doesn't (the Companion then

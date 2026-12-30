@@ -23,20 +23,20 @@ staggerMs = (unsigned long)(moduleId % 32) * 120UL;  // 0–3.7 s window
 ```
 
 Only an unprovisioned module (`moduleId == 255`) uses a true random delay (`lcgRand(4000)`).
-On a 3 × 15 wall (id = row × 15 + col) the `% 32` wraps at id 32 (row 2, col 2), so the bottom
-row starts partway through, then jumps back near the start of the sequence. The result reads as
-noise rather than a pattern.
+On a 3 × 16 wall (id = row × 16 + col) the `% 32` wraps at id 32 (row 2, col 0), so the bottom
+row starts together with the top row while the middle row waits for both. The result reads as two
+separate sweeps rather than one pattern.
 
 **Idea:** make the start order a diagonal ripple from the top left to the bottom right:
 
 ```cpp
-// row/col from id; GRID_COLS = 15 for this wall
+// row/col from id; GRID_COLS = 16 for this wall
 uint8_t row = moduleId / GRID_COLS;
 uint8_t col = moduleId % GRID_COLS;
 staggerMs = (unsigned long)(row + col) * RIPPLE_STEP_MS;
 ```
 
-On 3 × 15 that gives 17 diagonals (0…16). At 120 ms per step the whole ripple takes about 2 s,
+On 3 × 16 that gives 18 diagonals (0…17). At 120 ms per step the whole ripple takes about 2 s,
 shorter than today's 3.7 s window.
 
 **Things to work out:**
@@ -45,7 +45,7 @@ shorter than today's 3.7 s window.
   by a provisioning command (more flexible, needs a new command and gateway/dashboard support),
   or keeping it 1-D (a plain `id × step` with no `% 32` wrap). That would be a left-to-right,
   row-by-row sweep, which is cheaper and might already look good enough.
-- **Inrush:** a diagonal starts up to 3 modules at once instead of 1. Check this against the
+- **Inrush:** a diagonal starts up to 3 modules at once instead of 2. Check this against the
   PSU and power-board budget, or lengthen `RIPPLE_STEP_MS`. Today's `% 32` cap exists so high
   ids aren't unresponsive for long; the ripple keeps the total short, so that's fine.
 - **Only the start times ripple.** After the delay each module homes, and homing length depends
@@ -135,7 +135,7 @@ magnet passes. That's why you test with `M` and not by watching letters.
 The edge you find on one module on a quiet bench is optimistic. Motor torque drops with speed,
 so anything that weakens it moves the edge:
 
-- **Supply sag:** test with **all 45 moving at once** (a full-wall text change), not one module
+- **Supply sag:** test with **all 48 moving at once** (a full-wall text change), not one module
   alone. The power board's notes budget ~0.2 A per moving module.
 - **The stiffest mechanism:** test several modules, including any that feel tight by hand, and
   re-check after the wall has run for a while (wear, dust, lubricant thickening when cold).
@@ -193,7 +193,7 @@ that `delay()` polls `micros()`. While a move runs:
 - `loop()` doesn't run. A new `m05-X` for this module waits in the receive ring, and the module
   finishes the old move before it starts the new one.
 - **Frames can be lost.** The ring is 128 bytes (`busRing`, `:864`) and the receive ISR **drops
-  new bytes** once it's full (`:873`). A full page is ~45 × 6 = 270 bytes, so a module still
+  new bytes** once it's full (`:873`). A full page is ~48 × 6 = 288 bytes, so a module still
   moving from page 1 can miss its own frame for page 2. That's presumably why the gateway
   advertises `"motion":{"kind":"mechanical","settleMs":4000}` (`SplitFlapGateway/src/web.cpp:1224`):
   clients wait 4 s between pages.
@@ -358,7 +358,7 @@ moves the drum exactly like v36, with flaps fitted and at the real supply voltag
    is the start-stop limit.
 2. **With a ramp:** push the cruise interval until the reel loses steps (use the `M` test from #3:
    per-revolution counts go up) or the flaps stop landing cleanly.
-3. Use ~70–80% of each limit across the wall (motors, flaps and supplies vary across 45 modules).
+3. Use ~70–80% of each limit across the wall (motors, flaps and supplies vary across 48 modules).
 
 If the speed you want is under the start-stop limit, skip the ramp and just set the interval.
 
@@ -497,7 +497,7 @@ and `sleep`). Here the race would only cost one `millis()` tick, but there's no 
 **Watch out for:**
 - **Measure before doing this.** Read the module's 5 V current with the reel stopped, before and
   after. My guess is that Idle roughly halves a few mA per module, so around 0.1–0.2 A across
-  45 modules. Check the ATtiny1616 datasheet's Electrical Characteristics for the real figures.
+  48 modules. Check the ATtiny1616 datasheet's Electrical Characteristics for the real figures.
   If the saving doesn't matter for the PSU or heat, skip this item.
 - **Blocking paths don't sleep.** `delay()` in `advance()`, the EEPROM writes and the dump
   replies all busy-wait, so they don't benefit. That's fine: they're short or the motor is on.
@@ -544,14 +544,14 @@ SoftwareSerial at 10 MHz can't do 115200.
 | Display frame `m05-A\n` (6 B) | 6.3 ms | 0.5 ms |
 | `v` reply (~33 B) | 35 ms | 2.9 ms |
 | Worst `A` reply (~709 B with checksum) | 740 ms | 62 ms |
-| `m*v` roll call, IDs 0–44 | ~4.5 s | ~0.7 s (with the new slots below) |
-| `m*A` full dump, IDs 0–44 | ~31 s | ~3.5 s |
+| `m*v` roll call, IDs 0–47 | ~4.8 s | ~0.75 s (with the new slots below) |
+| `m*A` full dump, IDs 0–47 | ~34 s | ~3.8 s |
 | Bus firmware update (240 pages) | ~41 s | ~8 s (≈5 s if the page gap is trimmed) |
-| Showing a full 45-cell page | ~0.7 s of pacing + motor time | **about the same** |
+| Showing a full 48-cell page | ~0.7 s of pacing + motor time | **about the same** |
 
 The win is in queries, dumps, restores, roll calls, soak tests and bus updates. **Showing text
 on the wall barely changes.** It is dominated by the gateway's per-module pacing (`step_ms`, 15 ms
-× 45 = 675 ms) and by the motors (up to ~4 s per revolution), not by the wire. See "Pacing"
+× 48 = 720 ms) and by the motors (up to ~4 s per revolution), not by the wire. See "Pacing"
 below.
 
 #### Why 115200 and not faster
@@ -782,7 +782,7 @@ on a v4 wall: on 60 modules, 15 ms lost 27 frames, 20 ms lost 9, and 25 ms was s
   which no baud rate fixes.
 
 **Don't change it blindly.** After the switch, rerun the soak test with a `step_ms` sweep
-(5/10/15/25) on the real 45-module v5 wall, and watch `rxOverflows`, `crcErrors` and `Q`'s
+(5/10/15/25) on the real 48-module v5 wall, and watch `rxOverflows`, `crcErrors` and `Q`'s
 brown-out bit. Only lower the default (in the gateway, `mock_gateway.py` and anything that
 documents it) if the data says so. If the losses turn out to be inrush, the ripple idea in #1 is
 the better lever.
@@ -838,7 +838,7 @@ Instead, keep the baud compiled in (one `BUS_BAUD`) and add three checks:
    that, for each other known rate (9600, 115200):
    - switches the UART to that rate;
    - broadcasts `m*v` and listens. The window is **that rate's** roll call, since a straggler
-     uses its own compiled-in slots: about 4.5 s for IDs 0–44 at 9600;
+     uses its own compiled-in slots: about 4.8 s for IDs 0–47 at 9600;
    - switches back.
 
    Any reply is a module on the wrong baud. The dashboard says "module 17 answers at 9600"
@@ -863,8 +863,8 @@ unchecked.
 
 #### Rollout order (this is what keeps it cheap)
 
-1. **Decide before the 45-module UPDI flash.** Changing the bootloader later means visiting all
-   45 modules with a UPDI programmer again. Today none are flashed, so it's nearly free.
+1. **Decide before the 48-module UPDI flash.** Changing the bootloader later means visiting all
+   48 modules with a UPDI programmer again. Today none are flashed, so it's nearly free.
 2. **Bring up 1–2 bench modules on stock v36 at 9600 first.** That follows Phase 1's "no
    firmware changes" rule. It also matters because v5 **receiving** and v5 **bus updates** have
    never been tried upstream, even at 9600. Prove the hardware there, so a later fault is clearly
@@ -880,7 +880,7 @@ unchecked.
    - a **full bus update** (`U` → `P` → `S` → `G`).
 
    Scope the turnaround: gateway DE falling → module DE rising.
-5. Flash the remaining 43 modules directly with the new image.
+5. Flash the remaining 46 modules directly with the new image.
 6. Soak test, `step_ms` sweep, CONTRACT.md §10, then update the docs.
 
 #### Things to watch out for
@@ -939,11 +939,11 @@ Monitor "Send Frame" box and `/api/rs485/send` stay as they are.
 
 **Cost:**
 - **Bytes:** `m05-A\n` is 6 bytes and `~C500m05-A\n` is 11 (5 and 10 for IDs 0–9). A full
-  45-module page is about 260 bytes plain and 485 checksummed, ~0.27 s versus ~0.5 s on the
+  48-module page is about 280 bytes plain and 520 checksummed, ~0.29 s versus ~0.54 s on the
   wire at 9600. That's still well under the time the motors spend moving (up to ~4 s).
 - **With today's pacing it's nearly free.** The batch is paced start-to-start at `step_ms`
   (default 15 ms). An 11-byte frame is ~11.5 ms on the wire, so it still fits inside each 15 ms
-  step, and a full page still takes ~45 × 15 = 675 ms. Check that the gap left between frames
+  step, and a full page still takes ~48 × 15 = 720 ms. Check that the gap left between frames
   (~3.5 ms) is still enough for the receivers. If not, 17–20 ms pacing costs ~0.1–0.2 s per page.
 - **At 115200 (#2)** the cost disappears: an 11-byte frame is ~1 ms.
 

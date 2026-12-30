@@ -47,7 +47,7 @@ LOOKALIKES = {
 }
 
 
-def sanitize(text, charset=FALLBACK_CHARSET, cols=15, rows=3):
+def sanitize(text, charset=FALLBACK_CHARSET, cols=16, rows=3):
     """The guarantee behind the contract's character rule: whatever produced `text` (an LLM, a
     template, a pasted string), the result contains ONLY characters in `charset` and fits in
     rows x cols. Steps: lookalike folding -> strip accents -> uppercase -> anything still off the
@@ -104,7 +104,7 @@ class Venus:
         self.gateway = gateway.rstrip("/")
         self.display = display
         self.timeout = timeout
-        self.charset, self.cols, self.rows, self.led_enabled = FALLBACK_CHARSET, 15, 3, False
+        self.charset, self.cols, self.rows, self.led_enabled = FALLBACK_CHARSET, 16, 3, False
         self.refresh_capabilities()
 
     # --- plumbing ---------------------------------------------------------------------------------
@@ -130,7 +130,7 @@ class Venus:
             return
         self.charset = (cap.get("charset") or {}).get("common") or FALLBACK_CHARSET
         grid = cap.get("grid") or {}
-        self.rows, self.cols = int(grid.get("rows", 3)), int(grid.get("cols", 15))
+        self.rows, self.cols = int(grid.get("rows", 3)), int(grid.get("cols", 16))
         self.led_enabled = "led" in (cap.get("features") or [])
         print(f"[venus] gateway {cap.get('product')} fw {cap.get('fw')}: {self.rows}x{self.cols}, "
               f"LEDs {'on' if self.led_enabled else 'off (no \"led\" feature)'}")
